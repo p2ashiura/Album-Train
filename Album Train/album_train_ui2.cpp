@@ -1505,6 +1505,33 @@ namespace {
         }
 
         // =======================================================
+        // v4.1.4：アルバムのグループ化キーを決定する
+        // ALBUMタグがあればそれをそのまま使い、無ければ格納フォルダの
+        // パスをキーとして使う（同じフォルダに入っている曲は同じ
+        // アルバムである、という一般的な慣習に基づくフォールバック）。
+        // 監視フォルダ直下にタグ無しの曲が雑多に置かれているような
+        // 構成では、それらが1つのフォルダキーにまとまってしまう制約が
+        // あるが、Columns UIを使うような利用者はある程度ライブラリを
+        // 整理している前提として許容する。
+        // BuildLibraryIndexと、CollectAlbumTracksのフォールバック検索の
+        // 両方で同じロジックを使う必要があるため、ここに共通化してある
+        // =======================================================
+        static std::string GetAlbumGroupKey(const metadb_handle_ptr& track, const file_info& info)
+        {
+            const char* album = info.meta_get("ALBUM", 0);
+            if (album && *album) return std::string(album);
+
+            metadb_handle_list single;
+            single.add_item(track);
+            pfc::string8 folder_path;
+            if (metadb_handle_list_helper::extract_folder_path(single, folder_path)
+                && folder_path.get_length())
+                return std::string(folder_path.get_ptr());
+
+            return "Unknown";
+        }
+
+        // =======================================================
         // メディアライブラリからアルバム一覧を構築（軽量）
         // =======================================================
         void BuildLibraryIndex()
@@ -1529,8 +1556,7 @@ namespace {
                 metadb_handle_ptr track = tracks[i];
                 file_info_impl info;
                 track->get_info(info);
-                const char* album = info.meta_get("ALBUM", 0);
-                std::string album_name = album ? album : "Unknown";
+                std::string album_name = GetAlbumGroupKey(track, info);
                 album_map[album_name].push_back(track);
             }
 
@@ -2656,10 +2682,9 @@ namespace {
                 metadb_handle_ptr track = all_tracks[i];
                 file_info_impl info;
                 track->get_info(info);
-                const char* album = info.meta_get("ALBUM", 0);
-                pfc::string8 name = album ? album : "Unknown";
+                std::string name = GetAlbumGroupKey(track, info);
 
-                if (name == album_name)
+                if (strcmp(name.c_str(), album_name.c_str()) == 0)
                     out_tracks.add_item(track);
             }
 

@@ -317,6 +317,8 @@ v4.1.2: Improved the settings dialog's feel: buttons are now ordered OK/Cancel/A
         設定ダイアログの操作感を改善：ボタンの並びをOK・Cancel・Apply（foobar2000本体のPreferencesダイアログに合わせた順）に変更。実際に何か変更するまでApplyはグレーアウトしたままになり、値を元に戻すと再びグレーアウトする。何も変更せずにOKを押してもアルバムトレインの表示内容は再読み込みされない。あわせて、本当に再読み込みが必要な項目（Mode・Show Albums Without Artwork・Artwork Quality・Hardware Acceleration）以外は、表示のリシャッフルをせずに変更が反映されるように
 v4.1.3: Fixed album titles containing "&" not displaying the character (DrawText was treating it as an accelerator-key prefix; added DT_NOPREFIX)
         アルバム名に「&」が含まれる場合に表示されない不具合を修正（DrawTextが「&」をアクセラレータ記号として解釈していたため、DT_NOPREFIXを追加）
+v4.1.4: Improved grouping for tracks with no ALBUM tag. Previously all such tracks were lumped into a single "Unknown" album; they're now grouped by their containing folder path instead (tracks with no tags dumped loosely at the root of a watched folder will still end up grouped together, though)
+        ALBUMタグが無い曲のグループ化を改善。従来は全て固定の「Unknown」という1つのアルバムにまとめられていたが、格納フォルダのパスでグループ化するように変更（ただし、監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまる制約は残る）
 ```
 
 </details>
@@ -340,6 +342,7 @@ v4.1.3: Fixed album titles containing "&" not displaying the character (DrawText
 ### Known limitations / bugs
 - Background transparency can't be verified on 64-bit foobar2000 since Panel Stack Splitter isn't available there (implemented internally, not exposed)
 - Regarding the "Ultra (Beta)" Artwork Quality option: as of v4.0.0 it hasn't produced a clearly noticeable visual smoothness improvement. If further testing doesn't change that, consider removing it from the settings dialog
+- As of v4.1.4, tracks with no ALBUM tag are grouped by their containing folder path. Tracks with no tags dumped loosely at the root of a watched folder will still end up grouped together (an accepted trade-off, not planned to be fixed)
 
 ### Under consideration (undecided)
 - Font size range (tied to panel height)
@@ -361,6 +364,7 @@ v4.1.3: Fixed album titles containing "&" not displaying the character (DrawText
 ### 既知の制約・バグ
 - 背景透明化機能は64bit版foobar2000でPanel Stack Splitterが使えず検証不可（内部実装済み・非公開）
 - Artwork Qualityの「Ultra (Beta)」について、v4.0.0時点では視覚的な滑らかさの向上が体感できるレベルには至っていない。今後さらに検証しても見込みが薄いようであれば、設定ダイアログの選択肢から外すことを検討する
+- v4.1.4時点で、ALBUMタグが無い曲は格納フォルダのパスでグループ化される。監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまってしまう（意図的に許容している制約で、修正の予定は無い）
 
 ### 今後の検討事項（未確定）
 - フォントサイズ変更の許容範囲（パネル高さとの連動）
