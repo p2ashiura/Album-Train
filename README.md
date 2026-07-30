@@ -319,6 +319,8 @@ v4.1.3: Fixed album titles containing "&" not displaying the character (DrawText
         アルバム名に「&」が含まれる場合に表示されない不具合を修正（DrawTextが「&」をアクセラレータ記号として解釈していたため、DT_NOPREFIXを追加）
 v4.1.4: Improved grouping for tracks with no ALBUM tag. Previously all such tracks were lumped into a single "Unknown" album; they're now grouped by their containing folder path instead (tracks with no tags dumped loosely at the root of a watched folder will still end up grouped together, though)
         ALBUMタグが無い曲のグループ化を改善。従来は全て固定の「Unknown」という1つのアルバムにまとめられていたが、格納フォルダのパスでグループ化するように変更（ただし、監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまる制約は残る）
+v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused settings (Show Albums Without Artwork, Artwork Quality, Background Image Quality, Hardware Acceleration). Switching to Stability Focused now only overrides these for display purposes, without touching the stored values, so switching back to Customization Focused restores them exactly as they were
+        Stability Focused Modeへ切り替えた際、Customization Focused Mode時の設定（Show Albums Without Artwork・Artwork Quality・Background Image Quality・Hardware Acceleration）が消えてしまう不具合を修正。表示上だけ強制するようになり、Customization Focusedへ戻すと元の設定がそのまま復元される
 ```
 
 </details>

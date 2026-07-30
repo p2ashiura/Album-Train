@@ -2214,7 +2214,7 @@ namespace {
             // フレーム内で1回だけ行い、各エントリの描画はBeginDraw/
             // EndDrawの小さなセッションに包む（他のGDI描画＝背景・
             // テキスト・ホバー枠とはセッションが重ならないようにする）
-            bool hwAccelOn = g_cfg_hw_accel.get();
+            bool hwAccelOn = g_cfg_hw_accel.get() && !g_cfg_stability_mode.get();
             bool d2dReady = false;
             if (hwAccelOn)
             {
@@ -3251,8 +3251,12 @@ namespace {
                 SendMessage(artworkQualityCombo, CB_SETITEMDATA, 2, (LPARAM)1);  // Middle→ 内部値1
                 SendMessage(artworkQualityCombo, CB_SETITEMDATA, 3, (LPARAM)2);  // Low   → 内部値2
                 {
+                    // v4.2.0：Stability Focused中は、保存されている本来の
+                    // 設定（Customization Focused時の値）を上書きせずに
+                    // 保持したまま、表示上だけLowを見せる
+                    int effectiveQuality = ctx->staging.stabilityMode ? 2 : ctx->staging.artworkQuality;
                     int initialIndex = 1; // 既定はHighの表示位置
-                    switch (ctx->staging.artworkQuality)
+                    switch (effectiveQuality)
                     {
                     case 3: initialIndex = 0; break; // Ultra
                     case 0: initialIndex = 1; break; // High
@@ -3275,7 +3279,7 @@ namespace {
                     CONTENT_X, naY, CONTENT_W, rowH * 2, hDlg, (HMENU)(INT_PTR)IDC_HWACCEL_CHECK,
                     NULL, NULL);
                 SendMessage(hwAccelCheck, BM_SETCHECK,
-                    ctx->staging.hwAccel ? BST_CHECKED : BST_UNCHECKED, 0);
+                    (!ctx->staging.stabilityMode && ctx->staging.hwAccel) ? BST_CHECKED : BST_UNCHECKED, 0);
                 EnableWindow(hwAccelCheck, hwAccelAvailable && !ctx->staging.stabilityMode);
                 naY += rowH * 2;
 
@@ -3321,7 +3325,7 @@ namespace {
                     CONTENT_X, naY, CONTENT_W, rowH, hDlg, (HMENU)(INT_PTR)IDC_SHOWNOART_CHECK,
                     NULL, NULL);
                 SendMessage(showNoArtCheck, BM_SETCHECK,
-                    ctx->staging.showNoArt ? BST_CHECKED : BST_UNCHECKED, 0);
+                    (ctx->staging.stabilityMode || ctx->staging.showNoArt) ? BST_CHECKED : BST_UNCHECKED, 0);
                 EnableWindow(showNoArtCheck, !ctx->staging.stabilityMode);
                 naY += rowH;
 
@@ -3618,7 +3622,8 @@ namespace {
                 SendMessage(bgImageQualityCombo, CB_ADDSTRING, 0, (LPARAM)_T("High"));
                 SendMessage(bgImageQualityCombo, CB_ADDSTRING, 0, (LPARAM)_T("Middle"));
                 SendMessage(bgImageQualityCombo, CB_ADDSTRING, 0, (LPARAM)_T("Low"));
-                SendMessage(bgImageQualityCombo, CB_SETCURSEL, ctx->staging.bgImageQuality, 0);
+                SendMessage(bgImageQualityCombo, CB_SETCURSEL,
+                    ctx->staging.stabilityMode ? 2 : ctx->staging.bgImageQuality, 0);
                 EnableWindow(bgImageQualityCombo, !ctx->staging.stabilityMode&& ctx->staging.bgUseImage);
 
                 // 色プレビュー用のブラシを、現在のステージング値で作成する
@@ -4097,10 +4102,39 @@ namespace {
                 else if (LOWORD(wp) == IDC_MODE_CUSTOM)
                 {
                     if (ctx) ctx->staging.stabilityMode = false;
-                    EnableWindow(GetDlgItem(hDlg, IDC_SHOWNOART_CHECK), TRUE);
-                    EnableWindow(GetDlgItem(hDlg, IDC_ARTWORK_QUALITY_COMBO), ctx && !ctx->staging.hwAccel);
-                    EnableWindow(GetDlgItem(hDlg, IDC_BG_IMAGE_QUALITY_COMBO), ctx && ctx->staging.bgUseImage);
-                    EnableWindow(GetDlgItem(hDlg, IDC_HWACCEL_CHECK), IsNvidiaGpuAvailable());
+
+                    // v4.2.0：Stability Focused中も上書きされていなかった
+                    // 本来の値（Customization Focused時の設定）を、表示にも
+                    // 復元する
+                    HWND showNoArtCheck = GetDlgItem(hDlg, IDC_SHOWNOART_CHECK);
+                    SendMessage(showNoArtCheck, BM_SETCHECK,
+                        (ctx && ctx->staging.showNoArt) ? BST_CHECKED : BST_UNCHECKED, 0);
+                    EnableWindow(showNoArtCheck, TRUE);
+
+                    HWND qualityCombo = GetDlgItem(hDlg, IDC_ARTWORK_QUALITY_COMBO);
+                    if (ctx)
+                    {
+                        int initialIndex = 1;
+                        switch (ctx->staging.artworkQuality)
+                        {
+                        case 3: initialIndex = 0; break;
+                        case 0: initialIndex = 1; break;
+                        case 1: initialIndex = 2; break;
+                        case 2: initialIndex = 3; break;
+                        }
+                        SendMessage(qualityCombo, CB_SETCURSEL, initialIndex, 0);
+                    }
+                    EnableWindow(qualityCombo, ctx && !ctx->staging.hwAccel);
+
+                    HWND bgQualityCombo = GetDlgItem(hDlg, IDC_BG_IMAGE_QUALITY_COMBO);
+                    if (ctx) SendMessage(bgQualityCombo, CB_SETCURSEL, ctx->staging.bgImageQuality, 0);
+                    EnableWindow(bgQualityCombo, ctx && ctx->staging.bgUseImage);
+
+                    HWND hwAccelCheck = GetDlgItem(hDlg, IDC_HWACCEL_CHECK);
+                    if (ctx) SendMessage(hwAccelCheck, BM_SETCHECK,
+                        ctx->staging.hwAccel ? BST_CHECKED : BST_UNCHECKED, 0);
+                    EnableWindow(hwAccelCheck, IsNvidiaGpuAvailable());
+
                     RecomputeDirtyState(hDlg, ctx);
                     return TRUE;
                 }
@@ -4108,27 +4142,29 @@ namespace {
                 {
                     if (ctx) ctx->staging.stabilityMode = true;
 
+                    // v4.2.0：表示上だけ強制値（Low・チェック済み・オフ）を
+                    // 見せる。ctx->stagingの実際の値（Customization Focused
+                    // 時の設定）は上書きせずに保持し、Apply/OKで保存される
+                    // 内容にも影響を与えない（Customization Focusedへ戻せば
+                    // 元の設定がそのまま復元される）
                     HWND showNoArtCheck = GetDlgItem(hDlg, IDC_SHOWNOART_CHECK);
                     SendMessage(showNoArtCheck, BM_SETCHECK, BST_CHECKED, 0);
                     EnableWindow(showNoArtCheck, FALSE);
-                    if (ctx) ctx->staging.showNoArt = true;
 
                     HWND qualityCombo = GetDlgItem(hDlg, IDC_ARTWORK_QUALITY_COMBO);
                     SendMessage(qualityCombo, CB_SETCURSEL, 3, 0);  // Low（表示順4番目＝内部値2）
                     EnableWindow(qualityCombo, FALSE);
-                    if (ctx) ctx->staging.artworkQuality = 2;  // Low
 
                     HWND bgQualityCombo = GetDlgItem(hDlg, IDC_BG_IMAGE_QUALITY_COMBO);
                     SendMessage(bgQualityCombo, CB_SETCURSEL, 2, 0);  // Low
                     EnableWindow(bgQualityCombo, FALSE);
-                    if (ctx) ctx->staging.bgImageQuality = 2;  // Low
 
-                    // Stability Focused中はHardware Accelerationも強制オフ
-                    // （安定性・軽量さを優先するモードのため）
+                    // Stability Focused中はHardware Accelerationも表示上は
+                    // 強制オフ（安定性・軽量さを優先するモードのため）
                     HWND hwAccelCheck = GetDlgItem(hDlg, IDC_HWACCEL_CHECK);
                     SendMessage(hwAccelCheck, BM_SETCHECK, BST_UNCHECKED, 0);
                     EnableWindow(hwAccelCheck, FALSE);
-                    if (ctx) ctx->staging.hwAccel = false;
+
                     RecomputeDirtyState(hDlg, ctx);
                     return TRUE;
                     }
