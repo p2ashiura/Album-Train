@@ -52,6 +52,13 @@
 #include <d2d1.h>
 #pragma comment(lib, "d2d1.lib")
 
+// v4.1.6：Hardware Acceleration時のテキスト描画に使う。GDIのDrawTextは
+// 整数座標でしか位置決めできず、アートワーク本体（D2D、浮動小数点）との
+// 間で微振動が生じていたため、テキストもDirectWrite（浮動小数点で
+// 位置決めできる）で描画するようにする
+#include <dwrite.h>
+#pragma comment(lib, "dwrite.lib")
+
 // GDI+ の内部実装がテンプレート引数として min/max を使うため、
 // windows.h由来のmin/maxマクロが定義されている場合は退避してから
 // 無効化しておく（v4.0.0：遠近感演出の高品質補間対応）
@@ -1022,6 +1029,7 @@ namespace {
             ClearAll();
             ReleaseD2DResources();
             if (m_d2dFactory) { m_d2dFactory->Release(); m_d2dFactory = nullptr; }
+            if (m_dwriteFactory) { m_dwriteFactory->Release(); m_dwriteFactory = nullptr; }
         }
 
         // -------------------------------------------------------
@@ -1418,6 +1426,134 @@ namespace {
             }
 
             return true;
+        }
+
+        // =======================================================
+        // v4.1.6：DirectWriteファクトリを必要になった時点で1回だけ生成する
+        // =======================================================
+        bool EnsureDWriteFactory()
+        {
+            if (m_dwriteFactory) return true;
+            if (m_dwriteInitFailed) return false;
+
+            HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(&m_dwriteFactory));
+            if (FAILED(hr) || !m_dwriteFactory)
+            {
+                m_dwriteFactory = nullptr;
+                m_dwriteInitFailed = true;
+                return false;
+            }
+            return true;
+        }
+
+        // =======================================================
+        // v4.1.6：設定されているLOGFONT（GDI用のフォント指定）から、
+        // DirectWrite用のIDWriteTextFormatを作る。フレーム毎に1回だけ
+        // 作成して全エントリで共有する（フォント自体は全エントリ共通のため）。
+        // 下線・打消し線（lfUnderline/lfStrikeOut）はIDWriteTextFormat単位
+        // では指定できず、範囲指定でのテキストレイアウトへの追加設定が
+        // 必要になるため、今回は対象外とする（GDI/GDI+側では従来通り反映
+        // される）
+        // =======================================================
+        IDWriteTextFormat* CreateDWriteTextFormatFromLogFont(const LOGFONT& lf)
+        {
+            if (!EnsureDWriteFactory()) return nullptr;
+
+            float fontSizeDip = (float)abs(lf.lfHeight);
+            if (fontSizeDip < 1.0f) fontSizeDip = 12.0f;
+
+            DWRITE_FONT_WEIGHT weight = (lf.lfWeight >= 1 && lf.lfWeight <= 999)
+                ? (DWRITE_FONT_WEIGHT)lf.lfWeight : DWRITE_FONT_WEIGHT_NORMAL;
+            DWRITE_FONT_STYLE style = lf.lfItalic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+
+            IDWriteTextFormat* format = nullptr;
+            HRESULT hr = m_dwriteFactory->CreateTextFormat(
+                lf.lfFaceName, nullptr, weight, style, DWRITE_FONT_STRETCH_NORMAL,
+                fontSizeDip, L"", &format);
+            if (FAILED(hr) || !format) return nullptr;
+
+            // 中央揃えはレイアウト幅（base_art_size、省略判定用の固定幅）に
+            // 対して行うのではなく、実際に必要な幅（DWRITE_TEXT_METRICS）を
+            // 使って呼び出し側で手動計算するため、ここではLEADING（左詰め）
+            // にしておく
+            format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+
+            IDWriteInlineObject* ellipsisSign = nullptr;
+            if (SUCCEEDED(m_dwriteFactory->CreateEllipsisTrimmingSign(format, &ellipsisSign)) && ellipsisSign)
+            {
+                DWRITE_TRIMMING trimming = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                format->SetTrimming(&trimming, ellipsisSign);
+                ellipsisSign->Release();
+            }
+
+            return format;
+        }
+
+        // =======================================================
+        // v4.1.6：Hardware Acceleration時に、1行分のテキストをDirectWrite
+        // （IDWriteTextLayout）で描画する。
+        //   - レイアウトの幅（省略判定に使う幅）は、呼び出し側が渡す
+        //     layoutWidthForTrimming（=base_art_size、拡大縮小前の基準
+        //     サイズ）で固定し、遠近感演出によるサイズ変化で省略される
+        //     文字数がちらつくことを防ぐ
+        //   - 実際の描画位置は、DWRITE_TEXT_METRICSで得られる本当の幅を
+        //     使い、アートワーク本体と同じ連続値（artLeftX／artSize）の
+        //     中に手動で中央揃えする
+        // 失敗した場合（デバイスロスト等）はd2dReadyRefをfalseにし、
+        // 呼び出し側でGDIへフォールバックできるようにする
+        // =======================================================
+        bool DrawEntryTextD2D(IDWriteTextFormat* format, LPCWSTR text, size_t textLen,
+            float artLeftX, float artSize, float topY, float lineHeight,
+            float layoutWidthForTrimming, bool& d2dReadyRef)
+        {
+            if (!format || !m_dwriteFactory || textLen == 0) return false;
+
+            IDWriteTextLayout* layout = nullptr;
+            HRESULT hr = m_dwriteFactory->CreateTextLayout(text, (UINT32)textLen,
+                format, layoutWidthForTrimming, lineHeight, &layout);
+            if (FAILED(hr) || !layout) return false;
+
+            DWRITE_TEXT_METRICS metrics = {};
+            layout->GetMetrics(&metrics);
+
+            float originX = artLeftX + (artSize - metrics.width) / 2.0f;
+
+            COLORREF textColor = GetTextColor();
+            D2D1_COLOR_F colorF = {
+                GetRValue(textColor) / 255.0f,
+                GetGValue(textColor) / 255.0f,
+                GetBValue(textColor) / 255.0f,
+                1.0f
+            };
+
+            bool ok = false;
+            m_d2dDCRT->BeginDraw();
+            ID2D1SolidColorBrush* textBrush = nullptr;
+            HRESULT hrBrush = m_d2dDCRT->CreateSolidColorBrush(colorF, &textBrush);
+            if (SUCCEEDED(hrBrush) && textBrush)
+            {
+                D2D1_POINT_2F origin = { originX, topY };
+                m_d2dDCRT->DrawTextLayout(origin, layout, textBrush);
+                textBrush->Release();
+            }
+            HRESULT hrEnd = m_d2dDCRT->EndDraw();
+            layout->Release();
+
+            if (SUCCEEDED(hrEnd))
+            {
+                ok = true;
+            }
+            else
+            {
+                // デバイスロスト等。以降このフレームはGDIにフォールバックし、
+                // リソースは次回描画時にEnsureD2DResources()経由で作り直す
+                ReleaseD2DResources();
+                d2dReadyRef = false;
+            }
+            return ok;
         }
 
         // =======================================================
@@ -2223,6 +2359,12 @@ namespace {
                     d2dReady = false;
             }
 
+            // v4.1.6：Hardware Acceleration時のテキスト描画用。フォント自体は
+            // 全エントリ共通のため、フレーム内で1回だけ生成して使い回す
+            IDWriteTextFormat* dwriteFormat = nullptr;
+            if (hwAccelOn && d2dReady)
+                dwriteFormat = CreateDWriteTextFormatFromLogFont(lf);
+
             for (auto& entry : m_queue)
             {
                 float base_draw_x = entry.x;
@@ -2472,23 +2614,94 @@ namespace {
                     float lineHeight = (float)GetFontLineHeight();
                     float gap1 = (float)g_cfg_art_text_gap.get();
 
-                    int textLeft = (int)(draw_x + 0.5f);
-                    int textWidth = (int)(art_size + 0.5f);
+                    // v4.1.6：ホバー枠（v4.1.0）と同じ理由で、アートワーク本体が
+                    // 連続値（サブピクセル精度）で滑らかに動くUltra／Hardware
+                    // Acceleration時は、テキストの位置・幅も同じ連続値
+                    // （draw_x_for_draw／art_size_for_draw）から計算する。
+                    // 丸めた値（draw_x／art_size）のままだと、本体は滑らかに
+                    // 動くのにテキストだけ2px単位でカクつき、相対的に
+                    // 振動して見えてしまうため
+                    float textDrawX = useContinuousSize ? draw_x_for_draw : draw_x;
+                    float textDrawY = useContinuousSize ? draw_y_adj_for_draw : draw_y_adj;
+                    float textArtSize = useContinuousSize ? art_size_for_draw : art_size;
+
+                    // v4.1.6：左端をround(x)、幅をround(size)として求め、
+                    // 右端を「左端＋幅」で計算すると、左端と幅それぞれの
+                    // 丸め誤差が独立に発生し、DT_CENTERが使う中心点が
+                    // アートワーク本体の真の中心からゆっくりズレて見える
+                    // （ホバー枠v4.1.0の修正と同じ理由）。そのため、左端・
+                    // 右端をそれぞれ連続値から個別に丸めて求める
+                    int textLeft = (int)(textDrawX + 0.5f);
+                    int textRight = (int)(textDrawX + textArtSize + 0.5f);
+                    int textWidth = textRight - textLeft;
 
                     float textTopY = g_cfg_fix_text_position.get()
                         ? fixedTextTopY
-                        : (draw_y_adj + art_size + gap1);
+                        : (textDrawY + textArtSize + gap1);
 
                     RECT nameRc = {
                         textLeft,
                         (int)(textTopY + 0.5f),
-                        textLeft + textWidth,
+                        textRight,
                         (int)(textTopY + lineHeight + 0.5f)
                     };
                     SetTextColor(bufDC, GetTextColor());
                     SetBkMode(bufDC, TRANSPARENT);
                     pfc::stringcvt::string_os_from_utf8 name_t(entry.display_name);
-                    DrawText(bufDC, name_t, -1, &nameRc, DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+                    // v4.1.6：Hardware Acceleration有効時は、DirectWrite
+                    // （IDWriteTextLayout）でテキストを描画する。省略判定
+                    // には基準サイズ（base_art_size）を使った固定の
+                    // レイアウト幅を渡し、実際の描画位置は
+                    // DWRITE_TEXT_METRICSで得られる本当の幅を使って、
+                    // アートワーク本体と同じ連続値（textDrawX／textArtSize）
+                    // の中に手動で中央揃えする（GDIのDrawTextのような
+                    // 整数座標への丸めが発生しないため、位置の微振動が
+                    // 起きない）
+                    bool drawnTextWithD2D = false;
+                    if (hwAccelOn && d2dReady && dwriteFormat)
+                    {
+                        LPCWSTR wtext = name_t;
+                        drawnTextWithD2D = DrawEntryTextD2D(
+                            dwriteFormat, wtext, _tcslen(wtext),
+                            textDrawX, textArtSize, textTopY, lineHeight, base_art_size,
+                            d2dReady);
+                    }
+
+                    // v4.1.6：DT_END_ELLIPSISの省略判定に、遠近感演出で
+                    // 拡大縮小された後のサイズ（textWidth）をそのまま使うと、
+                    // サイズが変わるたびに省略される文字数がガクッと切り替わり、
+                    // ちらついて見えてしまう。遠近感演出によるサイズ変化は
+                    // 最大でも±20%程度で、エントリがスクロールしている間
+                    // 何度も切り替わりが発生しうるため、判定用の幅は
+                    // 拡大縮小前の基準サイズ（base_art_size、ウィンドウの
+                    // リサイズ時以外は変化しない）に固定する。これにより、
+                    // 省略される文字数はそのエントリの表示中ずっと一定になる
+                    // （中央付近では余白が少し残ることがあるが、ちらつきは
+                    // 発生しない）。実際の描画位置・幅は本体と同じ滑らかな
+                    // 矩形（nameRc）に対してDT_CENTERのみで行う
+                    if (!drawnTextWithD2D)
+                    {
+                        int ellipsisWidth = (int)(base_art_size + 0.5f);
+                        if (ellipsisWidth < 10) ellipsisWidth = 10;
+
+                        LPCTSTR srcText = name_t;
+                        size_t textLen = _tcslen(srcText);
+                        std::vector<TCHAR> truncBuf(textLen + 1);
+                        _tcscpy_s(truncBuf.data(), truncBuf.size(), srcText);
+
+                        // 画面外（描画結果が見えない位置）へ実際に描画することで、
+                        // DT_MODIFYSTRINGにより文字列自体を省略済みにする
+                        RECT offscreenRc = {
+                            -10000, -10000,
+                            -10000 + ellipsisWidth, -10000 + (int)(lineHeight + 0.5f)
+                        };
+                        DrawText(bufDC, truncBuf.data(), -1, &offscreenRc,
+                            DT_MODIFYSTRING | DT_END_ELLIPSIS | DT_SINGLELINE | DT_NOPREFIX);
+
+                        DrawText(bufDC, truncBuf.data(), -1, &nameRc,
+                            DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    }
 
                     // 2行目が有効な場合は、その下にもう1行描画する
                     if (g_cfg_use_second_line.get())
@@ -2503,13 +2716,45 @@ namespace {
                             (int)(line2TopY + lineHeight + 0.5f)
                         };
                         pfc::stringcvt::string_os_from_utf8 name2_t(entry.display_name2);
-                        DrawText(bufDC, name2_t, -1, &nameRc2, DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+
+                        bool drawnText2WithD2D = false;
+                        if (hwAccelOn && d2dReady && dwriteFormat)
+                        {
+                            LPCWSTR wtext2 = name2_t;
+                            drawnText2WithD2D = DrawEntryTextD2D(
+                                dwriteFormat, wtext2, _tcslen(wtext2),
+                                textDrawX, textArtSize, line2TopY, lineHeight, base_art_size,
+                                d2dReady);
+                        }
+
+                        if (!drawnText2WithD2D)
+                        {
+                            int ellipsisWidth2 = (int)(base_art_size + 0.5f);
+                            if (ellipsisWidth2 < 10) ellipsisWidth2 = 10;
+
+                            LPCTSTR srcText2 = name2_t;
+                            size_t textLen2 = _tcslen(srcText2);
+                            std::vector<TCHAR> truncBuf2(textLen2 + 1);
+                            _tcscpy_s(truncBuf2.data(), truncBuf2.size(), srcText2);
+
+                            RECT offscreenRc2 = {
+                                -10000, -10000,
+                                -10000 + ellipsisWidth2, -10000 + (int)(lineHeight + 0.5f)
+                            };
+                            DrawText(bufDC, truncBuf2.data(), -1, &offscreenRc2,
+                                DT_MODIFYSTRING | DT_END_ELLIPSIS | DT_SINGLELINE | DT_NOPREFIX);
+
+                            DrawText(bufDC, truncBuf2.data(), -1, &nameRc2,
+                                DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                        }
                     }
                 }
             }
 
             if (gdipGraphics)
                 delete gdipGraphics;
+            if (dwriteFormat)
+                dwriteFormat->Release();
 
            if (hOldFont)
                 SelectObject(bufDC, hOldFont);
@@ -4351,6 +4596,10 @@ namespace {
         ID2D1Factory*                           m_d2dFactory = nullptr;
         ID2D1DCRenderTarget*                    m_d2dDCRT = nullptr;
         bool                                    m_d2dInitFailed = false;
+
+        // v4.1.6：Hardware Acceleration時のテキスト描画（DirectWrite）用
+        IDWriteFactory*                          m_dwriteFactory = nullptr;
+        bool                                     m_dwriteInitFailed = false;
     };
      
     // Columns UI パネルとして登録

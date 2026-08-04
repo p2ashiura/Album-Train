@@ -2,7 +2,7 @@
 
 DECLARE_COMPONENT_VERSION(
     "Album Train",
-    "4.1.5",
+    "4.1.6",
     "Album Train component for foobar2000"
 );
 

@@ -321,6 +321,8 @@ v4.1.4: Improved grouping for tracks with no ALBUM tag. Previously all such trac
         ALBUMタグが無い曲のグループ化を改善。従来は全て固定の「Unknown」という1つのアルバムにまとめられていたが、格納フォルダのパスでグループ化するように変更（ただし、監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまる制約は残る）
 v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused settings (Show Albums Without Artwork, Artwork Quality, Background Image Quality, Hardware Acceleration). Switching to Stability Focused now only overrides these for display purposes, without touching the stored values, so switching back to Customization Focused restores them exactly as they were
         Stability Focused Modeへ切り替えた際、Customization Focused Mode時の設定（Show Albums Without Artwork・Artwork Quality・Background Image Quality・Hardware Acceleration）が消えてしまう不具合を修正。表示上だけ強制するようになり、Customization Focusedへ戻すと元の設定がそのまま復元される
+v4.1.6: Fixed subtle jitter and flicker in the album title text when Hardware Acceleration is on. Text position now matches the artwork's smooth sub-pixel movement, ellipsis truncation no longer flickers as artwork scales during the perspective effect, and text rendering under Hardware Acceleration now uses Direct2D + DirectWrite instead of GDI (whose integer-only positioning was the root cause of the remaining jitter). Underline/strikeout font styles aren't currently supported through this new DirectWrite path (they still work when Hardware Acceleration is off)
+        Hardware Acceleration使用時のアルバム名テキストの微振動・ちらつきを修正。テキストの位置がアートワーク本体の滑らかな動きに一致するようになり、遠近感演出でアートワークが拡大縮小しても省略表示（...）がちらつかなくなった。あわせて、Hardware Acceleration使用時のテキスト描画をGDI（整数座標でしか位置決めできず、残っていた微振動の原因だった）からDirect2D＋DirectWriteに変更。なお、このDirectWrite経由の描画では下線・打消し線のフォント装飾には現状対応していない（Hardware Acceleration無効時は引き続き反映される）
 ```
 
 </details>
@@ -336,7 +338,7 @@ v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused setti
 
 ### Performance / Architecture
 - Investigate a smoother rendering method for the perspective (scaling) effect (started in v4.0.0: tried GDI+ high-quality interpolation, removing 2px rounding, a higher-frequency timer, and a mipmap-like pre-scaled cache — none produced a dramatic improvement. The remaining jitter is likely an inherent limitation of per-frame independent resampling at continuously-changing sub-pixel positions, which a simple GDI/GDI+-based renderer can't easily fix structurally. Addressed in v4.1.0 with Hardware Acceleration (NVIDIA GPU only) via Direct2D GDI interop, which noticeably reduced the jitter. Its interpolation is limited to Linear/Nearest, though, so achieving Ultra-level or better interpolation quality would require a further move to a full `ID2D1DeviceContext`/Direct3D 11 setup)
-- Expand Hardware Acceleration (v4.1.0) to cover more than just artwork (e.g. the background image), which currently isn't rendered via Direct2D
+- Expand Hardware Acceleration (v4.1.0) further. Artwork and text (v4.1.6) are now rendered via Direct2D/DirectWrite; the background image still isn't
 
 ### Broader UI support
 - Support for foobar2000's Default UI
@@ -345,6 +347,7 @@ v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused setti
 - Background transparency can't be verified on 64-bit foobar2000 since Panel Stack Splitter isn't available there (implemented internally, not exposed)
 - Regarding the "Ultra (Beta)" Artwork Quality option: as of v4.0.0 it hasn't produced a clearly noticeable visual smoothness improvement. If further testing doesn't change that, consider removing it from the settings dialog
 - As of v4.1.4, tracks with no ALBUM tag are grouped by their containing folder path. Tracks with no tags dumped loosely at the root of a watched folder will still end up grouped together (an accepted trade-off, not planned to be fixed)
+- As of v4.1.6, text rendering under Hardware Acceleration uses Direct2D + DirectWrite, which doesn't currently support underline/strikeout font styles (these still work when Hardware Acceleration is off)
 
 ### Under consideration (undecided)
 - Font size range (tied to panel height)
@@ -358,7 +361,7 @@ v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused setti
 
 ### パフォーマンス・アーキテクチャ関連
 - 遠近感演出（拡大縮小）のさらなる滑らかな表示方式の検討（v4.0.0で着手。GDI+高品質補間・2px丸めの除去・タイマー間隔の高頻度化・ミップマップ的な事前縮小キャッシュを試したが、いずれも劇的な効果は得られず。残る振動は、位置（サブピクセル単位）の連続的な変化に対する、フレームごとに独立した再サンプリングそのものの限界である可能性が高く、GDI/GDI+ベースの単純な描画方式では構造的な対応が難しいと判断。v4.1.0にて、Direct2D（GDI相互運用）によるHardware Acceleration（NVIDIA製GPU限定）で対応し、体感できるレベルで振動を軽減。ただし補間モードがLinear/Nearestに限定されるため、Ultra以上の補間品質が必要になった場合は、`ID2D1DeviceContext`／Direct3D 11によるフル構成への移行が別途必要）
-- Hardware Acceleration（v4.1.0）の適用範囲拡大。現状はアートワーク本体のみDirect2D描画で、背景画像等は対象外
+- Hardware Acceleration（v4.1.0）の適用範囲拡大。アートワーク本体・テキスト（v4.1.6）はDirect2D／DirectWrite描画に対応済みだが、背景画像は現状対象外
 
 ### 対応UI拡大
 - foobar2000のDefault UIへの対応
@@ -367,6 +370,7 @@ v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused setti
 - 背景透明化機能は64bit版foobar2000でPanel Stack Splitterが使えず検証不可（内部実装済み・非公開）
 - Artwork Qualityの「Ultra (Beta)」について、v4.0.0時点では視覚的な滑らかさの向上が体感できるレベルには至っていない。今後さらに検証しても見込みが薄いようであれば、設定ダイアログの選択肢から外すことを検討する
 - v4.1.4時点で、ALBUMタグが無い曲は格納フォルダのパスでグループ化される。監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまってしまう（意図的に許容している制約で、修正の予定は無い）
+- v4.1.6時点で、Hardware Acceleration使用時のテキスト描画はDirect2D＋DirectWriteを使用しており、フォントの下線・打消し線には対応していない（Hardware Acceleration無効時は引き続き反映される）
 
 ### 今後の検討事項（未確定）
 - フォントサイズ変更の許容範囲（パネル高さとの連動）
