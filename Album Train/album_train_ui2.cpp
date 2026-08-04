@@ -40,8 +40,9 @@
 #include <commdlg.h>
 #pragma comment(lib, "comdlg32.lib")
 
-// v4.1.0：ハードウェアアクセラレーション対応のGPU検出（NVIDIA製かどうかの
-// 判定）に使う。DXGIのアダプター列挙にはDirect3D自体は不要
+// v4.1.0：ハードウェアアクセラレーション対応のGPU検出（v4.1.7：
+// NVIDIA製・Intel製・AMD製のいずれかどうかの判定）に使う。DXGIの
+// アダプター列挙にはDirect3D自体は不要
 #include <dxgi.h>
 #pragma comment(lib, "dxgi.lib")
 
@@ -356,9 +357,8 @@ namespace {
 
     // -------------------------------------------------------
     // 設定項目：ハードウェアアクセラレーション（Direct2D経由の描画）を
-    // 使うか（true=有効）。NVIDIA製GPUが検出された環境でのみ、設定
-    // ダイアログ側でオンにできる（v4.1.0：土台部分のみ。実際のD2D
-    // 描画切り替えは次のステップで実装予定）
+    // 使うか（true=有効）。対応GPU（NVIDIA製・Intel製・AMD製、v4.1.7）が
+    // 検出された環境でのみ、設定ダイアログ側でオンにできる
     // -------------------------------------------------------
     static const GUID guid_cfg_hw_accel =
     { 0x9eace013, 0x68df, 0x2457,{0x9b,0x35,0x7e,0xc0,0x13,0x57,0x9b,0xdf} };
@@ -671,16 +671,23 @@ namespace {
     }
 
     // =======================================================
-    // v4.1.0：NVIDIA製GPUが利用可能かどうかを検出する
-    // DXGIのアダプター列挙を使い、いずれかのアダプターのベンダーIDが
-    // NVIDIA（0x10DE）であればtrueを返す。列挙結果はプロセス内で
-    // 1回だけ計算し、以降はキャッシュを返す（設定ダイアログを開く
-    // たびに毎回列挙し直す必要はないため）
+    // v4.1.7：Hardware Accelerationに使えるGPUベンダーを判定する
     // =======================================================
-    bool IsNvidiaGpuAvailable()
+    enum class HwAccelGpuVendor { None, Nvidia, IntelOrAmd };
+
+    // =======================================================
+    // v4.1.0：Hardware Accelerationに使えるGPUが利用可能かどうかを検出する
+    // v4.1.7：NVIDIA製に加え、Intel製・AMD製も検出対象に追加。
+    // DXGIのアダプター列挙を使い、いずれかのアダプターのベンダーIDから
+    // 判定する。列挙結果はプロセス内で1回だけ計算し、以降はキャッシュを
+    // 返す（設定ダイアログを開くたびに毎回列挙し直す必要はないため）。
+    // 複数のGPUが存在する環境（NVIDIA製GPU搭載ノートPCの内蔵Intel GPU等）
+    // では、検証済みのNVIDIA製を優先する
+    // =======================================================
+    HwAccelGpuVendor DetectHwAccelGpuVendor()
     {
         static bool checked = false;
-        static bool result = false;
+        static HwAccelGpuVendor result = HwAccelGpuVendor::None;
 
         if (checked) return result;
         checked = true;
@@ -689,27 +696,40 @@ namespace {
         if (FAILED(CreateDXGIFactory(__uuidof(IDXGIFactory), (void**)&factory)))
             return result;
 
+        bool foundNvidia = false;
+        bool foundIntelOrAmd = false;
+
         IDXGIAdapter* adapter = nullptr;
         for (UINT i = 0; factory->EnumAdapters(i, &adapter) != DXGI_ERROR_NOT_FOUND; i++)
         {
             DXGI_ADAPTER_DESC desc = {};
             if (SUCCEEDED(adapter->GetDesc(&desc)))
             {
-                // 0x10DE = NVIDIA Corporation のPCIベンダーID
+                // 0x10DE = NVIDIA Corporation、0x8086 = Intel、
+                // 0x1002 = Advanced Micro Devices（AMD／旧ATI Technologies）
+                // のPCIベンダーID
                 if (desc.VendorId == 0x10DE)
-                {
-                    result = true;
-                    adapter->Release();
-                    break;
-                }
+                    foundNvidia = true;
+                else if (desc.VendorId == 0x8086 || desc.VendorId == 0x1002)
+                    foundIntelOrAmd = true;
             }
             adapter->Release();
         }
 
         factory->Release();
+
+        if (foundNvidia) result = HwAccelGpuVendor::Nvidia;
+        else if (foundIntelOrAmd) result = HwAccelGpuVendor::IntelOrAmd;
+        else result = HwAccelGpuVendor::None;
+
         return result;
     }
-       
+
+    bool IsHwAccelGpuAvailable()
+    {
+        return DetectHwAccelGpuVendor() != HwAccelGpuVendor::None;
+    }
+
     // =======================================================
     // 色プレビュー（スウォッチ）用のサブクラスプロシージャ
     // SS_SUNKENの標準描画がテーマ環境でWM_CTLCOLORSTATICのブラシを
@@ -3379,9 +3399,9 @@ namespace {
                 ctx->staging.bgImageQuality = (int)g_cfg_bg_image_quality.get();
                 ctx->staging.showHoverFrame = g_cfg_show_hover_frame.get();
                 ctx->staging.hoverFrameColor = g_cfg_hover_frame_color.get();
-                // NVIDIA製GPUが検出できない環境では、以前オンにしていた
-                // 設定値が残っていても無視し、常にオフとして扱う
-                ctx->staging.hwAccel = g_cfg_hw_accel.get() && IsNvidiaGpuAvailable();
+                // 対応GPU（NVIDIA製・Intel製・AMD製）が検出できない環境では、
+                // 以前オンにしていた設定値が残っていても無視し、常にオフとして扱う
+                ctx->staging.hwAccel = g_cfg_hw_accel.get() && IsHwAccelGpuAvailable();
 
                 // v4.2.0：この時点（開いた直後）の値をベースラインとして
                 // 記録しておく。以降、ここに戻ればApplyが再びグレーアウトする
@@ -3465,7 +3485,7 @@ namespace {
                 yRight += themeGroupH + groupGap;
 
                 // ---- グループ3（左列）：Artwork ----
-                int artworkGroupH = titleSpace + rowH * 10 + groupPad;
+                int artworkGroupH = titleSpace + rowH * 9 + groupPad;
                 CreateWindowEx(0, _T("BUTTON"), _T("Artwork"),
                     WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
                     MARGIN, yLeft, GROUP_W, artworkGroupH, hDlg, NULL, NULL, NULL);
@@ -3513,20 +3533,31 @@ namespace {
                 EnableWindow(artworkQualityCombo, !ctx->staging.stabilityMode && !ctx->staging.hwAccel);
                 naY += rowH;
 
-                // --- Hardware Acceleration（v4.1.0：土台のみ。NVIDIA製GPUが
-                //     検出できた環境でのみオンにできる。実際の描画切り替えは
-                //     次のステップで実装予定） ---
-                bool hwAccelAvailable = IsNvidiaGpuAvailable();
+                // --- Hardware Acceleration（v4.1.0：NVIDIA製GPU限定で導入。
+                //     v4.1.7：Intel製・AMD製も対応。ただし開発者の手元では
+                //     NVIDIA製GPUでしか動作検証ができていないため、
+                //     Intel製・AMD製を検出した場合はボタン表記に
+                //     「(Beta)」を付けて未検証であることを明示する） ---
+                HwAccelGpuVendor hwAccelVendor = DetectHwAccelGpuVendor();
+                bool hwAccelAvailable = (hwAccelVendor != HwAccelGpuVendor::None);
                 if (!hwAccelAvailable) ctx->staging.hwAccel = false;
 
-                HWND hwAccelCheck = CreateWindowEx(0, _T("BUTTON"), _T("Hardware Acceleration\r\n(NVIDIA GPU)"),
-                    WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | BS_MULTILINE,
-                    CONTENT_X, naY, CONTENT_W, rowH * 2, hDlg, (HMENU)(INT_PTR)IDC_HWACCEL_CHECK,
+                LPCTSTR hwAccelLabel = (hwAccelVendor == HwAccelGpuVendor::IntelOrAmd)
+                    ? _T("Hardware Acceleration (Beta)")
+                    : _T("Hardware Acceleration");
+
+                // v4.1.7：NVIDIA製検出時（「Hardware Acceleration」）・
+                // Intel製/AMD製検出時（「Hardware Acceleration (Beta)」）
+                // いずれのラベルも1行に収まることを確認済みのため、
+                // コントロールの高さは常に1行分（rowH）で固定する
+                HWND hwAccelCheck = CreateWindowEx(0, _T("BUTTON"), hwAccelLabel,
+                    WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+                    CONTENT_X, naY, CONTENT_W, rowH, hDlg, (HMENU)(INT_PTR)IDC_HWACCEL_CHECK,
                     NULL, NULL);
                 SendMessage(hwAccelCheck, BM_SETCHECK,
                     (!ctx->staging.stabilityMode && ctx->staging.hwAccel) ? BST_CHECKED : BST_UNCHECKED, 0);
                 EnableWindow(hwAccelCheck, hwAccelAvailable && !ctx->staging.stabilityMode);
-                naY += rowH * 2;
+                naY += rowH;
 
                 // --- Show Hover Frame（マウスオーバー時にアートワークへ枠を表示） ---
                 HWND hoverFrameCheck = CreateWindowEx(0, _T("BUTTON"), _T("Show Hover Frame"),
@@ -4378,7 +4409,7 @@ namespace {
                     HWND hwAccelCheck = GetDlgItem(hDlg, IDC_HWACCEL_CHECK);
                     if (ctx) SendMessage(hwAccelCheck, BM_SETCHECK,
                         ctx->staging.hwAccel ? BST_CHECKED : BST_UNCHECKED, 0);
-                    EnableWindow(hwAccelCheck, IsNvidiaGpuAvailable());
+                    EnableWindow(hwAccelCheck, IsHwAccelGpuAvailable());
 
                     RecomputeDirtyState(hDlg, ctx);
                     return TRUE;

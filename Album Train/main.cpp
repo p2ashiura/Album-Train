@@ -2,8 +2,14 @@
 
 DECLARE_COMPONENT_VERSION(
     "Album Train",
-    "4.1.6",
-    "Album Train component for foobar2000"
+    "4.2.0",
+    "A Columns UI panel that scrolls through your library's album artwork in a "
+    "horizontal row, with a subtle perspective effect as albums pass through "
+    "the center.\n"
+    "\n"
+    "(C) p2ashiura\n"
+    "Released under the MIT License.\n"
+    "https://github.com/p2ashiura/Album-Train"
 );
 
 VALIDATE_COMPONENT_FILENAME("foo_albumtrain.dll");

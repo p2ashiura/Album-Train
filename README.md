@@ -70,7 +70,7 @@ right-click → `Settings...`から、以下のグループで外観・挙動を
 |---|---|
 | **Mode** | Switch between Stability Focused (lightweight) and Customization Focused / Stability Focused（軽量・安定性重視）／ Customization Focused（カスタマイズ性重視）の切り替え |
 | **Theme** | Whether to follow Columns UI's theme colors / Columns UI のテーマ色に追従するかどうか |
-| **Artwork** | Display quality (Ultra (Beta)/High/Middle/Low), Hardware Acceleration (NVIDIA GPU only), whether to show a highlight frame on mouse hover, perspective effect, whether to show albums without artwork, and its color or custom image / 表示品質（Ultra (Beta)/High/Middle/Low）、Hardware Acceleration（NVIDIA製GPU限定）、マウスホバー時の枠表示有無、遠近感演出、アートワーク未登録アルバムの表示有無、その色または任意画像 |
+| **Artwork** | Display quality (Ultra (Beta)/High/Middle/Low), Hardware Acceleration (NVIDIA GPU, or Intel/AMD GPU as Beta), whether to show a highlight frame on mouse hover, perspective effect, whether to show albums without artwork, and its color or custom image / 表示品質（Ultra (Beta)/High/Middle/Low）、Hardware Acceleration（NVIDIA製GPU、またはIntel製/AMD製GPUではBeta扱い）、マウスホバー時の枠表示有無、遠近感演出、アートワーク未登録アルバムの表示有無、その色または任意画像 |
 | **Scroll** | Scroll direction, scroll speed, whether mouse wheel scrolling is allowed / 流れる方向、スクロール速度、マウスホイール操作の許可 |
 | **Text** | Whether to show album name, font, color, display format (Title Formatting support), second line, fixed text position / アルバム名表示の有無、フォント、色、表示フォーマット（Title Formatting対応）、2行目表示、テキスト位置の固定 |
 | **Background** | Background color or custom image, and its display quality / 背景色または任意画像、その表示品質 |
@@ -79,9 +79,13 @@ Selecting Stability Focused mode automatically forces "show albums without artwo
 
 Stability Focused モードを選択すると、アートワーク未登録アルバムを常に表示する設定と、表示品質が自動的に Low に固定されます（負荷を軽減するための安全対策です）。
 
-If your system has an NVIDIA GPU, you can turn on "Hardware Acceleration" in the "Artwork" group. This renders album artwork via Direct2D instead of GDI/GDI+, and noticeably reduces the jitter that can appear during the perspective (scaling) effect. It's detected automatically and stays greyed out on other hardware. While it's on, the "Artwork Quality" dropdown has no effect and is greyed out.
+If your system has an NVIDIA, Intel, or AMD GPU, you can turn on "Hardware Acceleration" in the "Artwork" group. This renders album artwork (and, since v4.1.6, the album title text) via Direct2D/DirectWrite instead of GDI/GDI+, and noticeably reduces the jitter that can appear during the perspective (scaling) effect. It's detected automatically and stays greyed out on other hardware. While it's on, the "Artwork Quality" dropdown has no effect and is greyed out.
 
-お使いの環境がNVIDIA製GPUの場合、「Artwork」グループの「Hardware Acceleration」をオンにできます。遠近感演出（拡大縮小）中に発生する振動が体感できるレベルで軽減されます。GPUは自動検出され、それ以外の環境ではグレーアウトしたままになります。オンの間は「Artwork Quality」の選択はグレーアウトされます。
+On Intel and AMD GPUs, the button reads "Hardware Acceleration (Beta)" instead of just "Hardware Acceleration". This isn't a different feature — it's the same code path — but the developer has only been able to test it on an NVIDIA GPU, so it's unverified on Intel/AMD hardware. If you try it on Intel or AMD and something looks off, a bug report is very welcome.
+
+お使いの環境がNVIDIA製・Intel製・AMD製いずれかのGPUの場合、「Artwork」グループの「Hardware Acceleration」をオンにできます。アルバムアートワーク(および、v4.1.6以降はアルバム名テキストも)がDirect2D/DirectWrite経由で描画されるようになり、遠近感演出（拡大縮小）中に発生する振動が体感できるレベルで軽減されます。GPUは自動検出され、それ以外の環境ではグレーアウトしたままになります。オンの間は「Artwork Quality」の選択はグレーアウトされます。
+
+Intel製・AMD製GPUの場合、ボタン表記は「Hardware Acceleration」ではなく「Hardware Acceleration (Beta)」になります。機能自体はNVIDIA製と同じもの（別実装ではありません）ですが、開発者の手元にはNVIDIA製GPUしか無く、Intel製・AMD製での動作検証ができていないため、未検証であることを明示する表記になっています。Intel製・AMD製GPUで試してみて何か気になる挙動があれば、ぜひバグ報告をお願いします。
 
 ---
 
@@ -117,7 +121,11 @@ A. Experimental. The intended visual smoothness improvement has not been clearly
 
 **Q. Hardware Acceleration is greyed out and I can't turn it on.**
 
-A. It's only available on systems with an NVIDIA GPU, detected automatically. It stays disabled on other hardware.
+A. It's only available on systems with an NVIDIA, Intel, or AMD GPU, detected automatically. It stays disabled on other hardware.
+
+**Q. Why does Hardware Acceleration say "(Beta)" on my system?**
+
+A. That means an Intel or AMD GPU was detected. The feature works the same way as on NVIDIA, but the developer has only been able to test it on an NVIDIA GPU, so it's unverified on Intel/AMD hardware — the "(Beta)" label is just a heads-up about that. Bug reports from Intel/AMD users are very welcome.
 
 **Q. Default UI（Columns UIを使わない標準UI）でも使えますか？**
 
@@ -149,7 +157,11 @@ A. 試験的機能です。狙いとしていた視覚的な滑らかさの向�
 
 **Q. Hardware Accelerationがグレーアウトしていてオンにできません。**
 
-A. NVIDIA製GPUを搭載した環境でのみ自動検出され、有効化できる機能です。それ以外の環境では無効のままとなります。
+A. NVIDIA製・Intel製・AMD製いずれかのGPUを搭載した環境でのみ自動検出され、有効化できる機能です。それ以外の環境では無効のままとなります。
+
+**Q. Hardware Accelerationが「(Beta)」と表記されているのはなぜですか？**
+
+A. Intel製・AMD製のGPUが検出された場合の表記です。機能自体はNVIDIA製の場合と同じものですが、開発者の手元にはNVIDIA製GPUしか無く、Intel製・AMD製での動作検証ができていないため、その旨を示すために「(Beta)」と表記しています。Intel製・AMD製をお使いの方からのバグ報告を歓迎します。
 
 ---
 
@@ -323,6 +335,8 @@ v4.1.5: Fixed Stability Focused mode clobbering your Customization Focused setti
         Stability Focused Modeへ切り替えた際、Customization Focused Mode時の設定（Show Albums Without Artwork・Artwork Quality・Background Image Quality・Hardware Acceleration）が消えてしまう不具合を修正。表示上だけ強制するようになり、Customization Focusedへ戻すと元の設定がそのまま復元される
 v4.1.6: Fixed subtle jitter and flicker in the album title text when Hardware Acceleration is on. Text position now matches the artwork's smooth sub-pixel movement, ellipsis truncation no longer flickers as artwork scales during the perspective effect, and text rendering under Hardware Acceleration now uses Direct2D + DirectWrite instead of GDI (whose integer-only positioning was the root cause of the remaining jitter). Underline/strikeout font styles aren't currently supported through this new DirectWrite path (they still work when Hardware Acceleration is off)
         Hardware Acceleration使用時のアルバム名テキストの微振動・ちらつきを修正。テキストの位置がアートワーク本体の滑らかな動きに一致するようになり、遠近感演出でアートワークが拡大縮小しても省略表示（...）がちらつかなくなった。あわせて、Hardware Acceleration使用時のテキスト描画をGDI（整数座標でしか位置決めできず、残っていた微振動の原因だった）からDirect2D＋DirectWriteに変更。なお、このDirectWrite経由の描画では下線・打消し線のフォント装飾には現状対応していない（Hardware Acceleration無効時は引き続き反映される）
+v4.2.0: Hardware Acceleration now works on Intel and AMD GPUs in addition to NVIDIA. On Intel/AMD, the button reads "Hardware Acceleration (Beta)" to flag that it's unverified there (the developer only has an NVIDIA GPU to test with — bug reports from Intel/AMD users are welcome). Also polished the description shown in foobar2000's Components dialog (tagline, copyright, license, GitHub link)
+        Hardware AccelerationがNVIDIA製に加えIntel製・AMD製GPUでも使えるように。Intel製・AMD製ではボタン表記が「Hardware Acceleration (Beta)」となり、未検証であることを明示（開発者の手元にNVIDIA製GPUしか無く、Intel製・AMD製での動作検証はできていない。利用者からのバグ報告を歓迎）。あわせて、foobar2000のComponentsダイアログに表示される説明文を、紹介文・著作権表示・ライセンス・GitHubリンク入りに整備
 ```
 
 </details>
@@ -348,6 +362,7 @@ v4.1.6: Fixed subtle jitter and flicker in the album title text when Hardware Ac
 - Regarding the "Ultra (Beta)" Artwork Quality option: as of v4.0.0 it hasn't produced a clearly noticeable visual smoothness improvement. If further testing doesn't change that, consider removing it from the settings dialog
 - As of v4.1.4, tracks with no ALBUM tag are grouped by their containing folder path. Tracks with no tags dumped loosely at the root of a watched folder will still end up grouped together (an accepted trade-off, not planned to be fixed)
 - As of v4.1.6, text rendering under Hardware Acceleration uses Direct2D + DirectWrite, which doesn't currently support underline/strikeout font styles (these still work when Hardware Acceleration is off)
+- As of v4.2.0, Hardware Acceleration also detects Intel and AMD GPUs (shown as "Hardware Acceleration (Beta)"), but the developer has only been able to test it on an NVIDIA GPU — it's unverified on Intel/AMD hardware. Bug reports from Intel/AMD users are welcome
 
 ### Under consideration (undecided)
 - Font size range (tied to panel height)
@@ -371,6 +386,7 @@ v4.1.6: Fixed subtle jitter and flicker in the album title text when Hardware Ac
 - Artwork Qualityの「Ultra (Beta)」について、v4.0.0時点では視覚的な滑らかさの向上が体感できるレベルには至っていない。今後さらに検証しても見込みが薄いようであれば、設定ダイアログの選択肢から外すことを検討する
 - v4.1.4時点で、ALBUMタグが無い曲は格納フォルダのパスでグループ化される。監視フォルダ直下にタグ無しの曲が雑多に置かれている構成では、それらが1つにまとまってしまう（意図的に許容している制約で、修正の予定は無い）
 - v4.1.6時点で、Hardware Acceleration使用時のテキスト描画はDirect2D＋DirectWriteを使用しており、フォントの下線・打消し線には対応していない（Hardware Acceleration無効時は引き続き反映される）
+- v4.2.0にて、Hardware AccelerationはIntel製・AMD製GPUも検出できるようになった（「Hardware Acceleration (Beta)」と表記）が、開発者の手元にNVIDIA製GPUしか無く、Intel製・AMD製での動作検証はできていない。Intel製・AMD製をお使いの方からのバグ報告を歓迎する
 
 ### 今後の検討事項（未確定）
 - フォントサイズ変更の許容範囲（パネル高さとの連動）
