@@ -16,6 +16,9 @@
 #include <foobar2000/SDK/library_manager.h>
 #include <foobar2000/SDK/contextmenu_manager.h>   // ← contextmenu.h から変更
 #include <foobar2000/SDK/console.h>   // ← 診断ログ出力用（v3.5.3診断ビルド）
+// v4.2.1：設定ダイアログのダークモード対応。foo_ui_std側のダークモード
+// 実装に処理を委譲するための公式API（fb2k::coreDarkMode、SDK v2.0〜）
+#include <foobar2000/SDK/coreDarkMode.h>
 #include <libPPUI/win32_op.h>
 #include <helpers/BumpableElem.h>
 #include "columns_ui-sdk/ui_extension.h"
@@ -265,6 +268,19 @@ namespace {
     static bool IsSameLogFont(const LOGFONT& a, const LOGFONT& b)
     {
         return memcmp(&a, &b, sizeof(LOGFONT)) == 0;
+    }
+
+    // =======================================================
+    // v4.2.1：ダイアログに設定されたフォントを、動的に生成した全ての
+    // 子コントロールへ一括で適用するためのコールバック（EnumChildWindows
+    // から呼ばれる）。これらのコントロールはDLGTEMPLATEの項目としてでは
+    // なくCreateWindowExで個別に作成しているため、WM_SETFONTが自動では
+    // 送られず、明示的に送る必要がある
+    // =======================================================
+    static BOOL CALLBACK SetChildFontProc(HWND hwndChild, LPARAM lParam)
+    {
+        SendMessage(hwndChild, WM_SETFONT, (WPARAM)lParam, TRUE);
+        return TRUE;
     }
 
     // =======================================================
@@ -882,6 +898,15 @@ namespace {
             HBRUSH hTextBrush = NULL;
             HBRUSH hNoArtBrush = NULL;
             HBRUSH hHoverFrameBrush = NULL;
+            // v4.2.1：SystemParametersInfo(SPI_GETNONCLIENTMETRICS)で取得した
+            // 実際のダイアログフォント（lfMessageFont）。DS_SETFONT系の
+            // DLGTEMPLATE指定に頼らず、WM_INITDIALOGで作成してダイアログ・
+            // 各コントロールへ明示的に適用する（WM_DESTROYで解放）
+            HFONT hDialogFont = NULL;
+            // v4.2.1：ダークモード対応。foobar2000本体のダークモード設定に
+            // 自動追従するモード（引数無しコンストラクタ）で生成する。
+            // v2.0未満のfoobar2000環境では自動的に何もしない（安全に無効化）
+            fb2k::CCoreDarkModeHooks darkModeHooks;
             // v4.2.0：設定ダイアログを開いた時点（または直近のApply/OK時点）の
             // 値。現在のstagingと比較して、実際に差分があるかどうかで
             // Applyボタンの活性/非活性を判定する（値を元に戻したら
@@ -3412,6 +3437,22 @@ namespace {
 
                 SetWindowLongPtr(hDlg, GWLP_USERDATA, (LONG_PTR)ctx);
 
+                // v4.2.1：DS_SETFONT系のDLGTEMPLATE指定（DS_SHELLFONTの
+                // 自動解決）に頼るとうまく機能しなかったため、実際に
+                // Windowsがダイアログで使っている標準フォント
+                // （lfMessageFont）をSystemParametersInfoで自前に取得し、
+                // ダイアログへ明示的に適用する。レイアウトの行の高さ計算
+                // （GetDialogFontLineHeight）がこのフォントを実測に使うため、
+                // 各コントロールを生成する前、レイアウト計算より先に行う
+                // 必要がある（コントロール自体への適用はWM_INITDIALOGの
+                // 末尾、全コントロール生成後にEnumChildWindowsでまとめて行う）
+                NONCLIENTMETRICS ncm = {};
+                ncm.cbSize = sizeof(NONCLIENTMETRICS);
+                if (SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+                    ctx->hDialogFont = CreateFontIndirect(&ncm.lfMessageFont);
+                if (ctx->hDialogFont)
+                    SendMessage(hDlg, WM_SETFONT, (WPARAM)ctx->hDialogFont, TRUE);
+
                 // -----------------------------------------------
                 // フォント実測値から、見切れないコントロールサイズを算出する
                 // -----------------------------------------------
@@ -4025,6 +4066,15 @@ namespace {
                 EnableWindow(GetDlgItem(hDlg, IDC_HOVER_FRAME_COLOR_BTN),
                     ctx->staging.showHoverFrame && !ctx->staging.useThemeColors);
 
+                // v4.2.1：先頭で作成・ダイアログへ適用済みのフォントを、
+                // ここまでに動的生成した全コントロールへも適用する
+                if (ctx->hDialogFont)
+                    EnumChildWindows(hDlg, SetChildFontProc, (LPARAM)ctx->hDialogFont);
+
+                // v4.2.1：ダークモード対応。ダイアログ・全コントロールを
+                // foo_ui_std側のダークモード実装にフックする
+                ctx->darkModeHooks.AddDialogWithControls(hDlg);
+
                 SetWindowPos(hDlg, NULL, posX, posY, winW, winH, SWP_NOZORDER);
 
                 return TRUE;
@@ -4487,6 +4537,7 @@ namespace {
                     if (ctx->hTextBrush) DeleteObject(ctx->hTextBrush);
                     if (ctx->hNoArtBrush) DeleteObject(ctx->hNoArtBrush);
                     if (ctx->hHoverFrameBrush) DeleteObject(ctx->hHoverFrameBrush);
+                    if (ctx->hDialogFont) DeleteObject(ctx->hDialogFont);
                     delete ctx;
                     SetWindowLongPtr(hDlg, GWLP_USERDATA, 0);
                 }
@@ -4505,7 +4556,9 @@ namespace {
         // =======================================================
         void ShowSettingsDialog(HWND parent)
         {
-            // シンプルな構成のため、Win32標準のDLGTEMPLATE（非Ex版）を使う
+            // v4.2.1：DS_SETFONT／DS_SHELLFONTによるDLGTEMPLATE側の
+            // フォント指定はうまく機能しなかったため使わない。フォントは
+            // WM_INITDIALOG側でSystemParametersInfoを使い自前に適用する
             struct {
                 DLGTEMPLATE dlg;
                 WORD menu = 0;
@@ -4513,7 +4566,7 @@ namespace {
                 WCHAR title[16] = L"Settings";
             } dlgData = {};
 
-            dlgData.dlg.style = DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
+            dlgData.dlg.style = DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU;
             dlgData.dlg.dwExtendedStyle = 0;
             dlgData.dlg.cdit = 0;
             dlgData.dlg.x = 0;

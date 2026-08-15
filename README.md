@@ -337,6 +337,8 @@ v4.1.6: Fixed subtle jitter and flicker in the album title text when Hardware Ac
         Hardware Acceleration使用時のアルバム名テキストの微振動・ちらつきを修正。テキストの位置がアートワーク本体の滑らかな動きに一致するようになり、遠近感演出でアートワークが拡大縮小しても省略表示（...）がちらつかなくなった。あわせて、Hardware Acceleration使用時のテキスト描画をGDI（整数座標でしか位置決めできず、残っていた微振動の原因だった）からDirect2D＋DirectWriteに変更。なお、このDirectWrite経由の描画では下線・打消し線のフォント装飾には現状対応していない（Hardware Acceleration無効時は引き続き反映される）
 v4.2.0: Hardware Acceleration now works on Intel and AMD GPUs in addition to NVIDIA. On Intel/AMD, the button reads "Hardware Acceleration (Beta)" to flag that it's unverified there (the developer only has an NVIDIA GPU to test with — bug reports from Intel/AMD users are welcome). Also polished the description shown in foobar2000's Components dialog (tagline, copyright, license, GitHub link)
         Hardware AccelerationがNVIDIA製に加えIntel製・AMD製GPUでも使えるように。Intel製・AMD製ではボタン表記が「Hardware Acceleration (Beta)」となり、未検証であることを明示（開発者の手元にNVIDIA製GPUしか無く、Intel製・AMD製での動作検証はできていない。利用者からのバグ報告を歓迎）。あわせて、foobar2000のComponentsダイアログに表示される説明文を、紹介文・著作権表示・ライセンス・GitHubリンク入りに整備
+v4.2.1: Made the settings dialog's text noticeably more compact by properly using the actual system dialog font instead of the oversized Windows default that was being used by mistake. Also added dark mode support — the settings dialog now automatically follows foobar2000's own dark mode setting, using the official fb2k::coreDarkMode API (foobar2000 v2.0+; has no effect on older versions)
+        設定ダイアログの文字を、誤って使われていた大きすぎるWindowsの既定フォントではなく、実際のシステムダイアログフォントを正しく使うことで大幅にコンパクトに。あわせて、foobar2000 SDKの公式API（fb2k::coreDarkMode、foobar2000 v2.0以降。それより前のバージョンでは影響なし）を使い、設定ダイアログがfoobar2000本体のダークモード設定に自動追従するように対応
 ```
 
 </details>
