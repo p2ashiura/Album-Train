@@ -123,8 +123,18 @@ namespace {
     // 検知してからの再読み込み用。同じIDでSetTimerを呼び直すとカウントダウンが
     // リセットされる性質を利用し、短時間に連続して変更が来ても最後の1回だけ
     // 実際に再読み込みするデバウンス処理に使う
+    // v5.0.0：大量フォルダの初回スキャンなど、on_items_addedがバッチ単位で
+    // 数秒おきに発火するケースでは、旧値（800ms）だとバッチの合間にタイマーが
+    // 満了してしまい、スキャン完了前に途中経過の再読み込みが複数回挟まって
+    // いた。5000msへ延長し、スキャンが実際に落ち着く（最後のイベントから
+    // 5秒以上イベントが来なくなる）までは再読み込みを1回も走らせないようにする
     static const UINT_PTR TIMER_LIBRARY_RELOAD = 3;
-    static const UINT LIBRARY_RELOAD_DEBOUNCE_MS = 800;
+    static const UINT LIBRARY_RELOAD_DEBOUNCE_MS = 5000;
+    // v5.0.0：デバウンスだけでは、スキャンのバッチ間隔が偶然デバウンス時間より
+    // 開いた瞬間に途中経過の更新が発生してしまう（実測で5～10秒間隔）。
+    // これに加えて「実際の更新自体は最低でもこの間隔を空ける」という
+    // スロットルを併用し、更新頻度の上限を保証する
+    static const ULONGLONG LIBRARY_RELOAD_MIN_INTERVAL_MS = 30000;
 
     // 設定ダイアログのコントロールID
     static const int IDC_SPEED_SLIDER = 1001;
@@ -1249,7 +1259,13 @@ namespace {
         void on_library_initialized() override
         {
             BuildLibraryIndex();
-            InitQueue();
+            // v5.0.0：先に静的モードかどうかを確定させる。静的モードなら
+            // UpdateStaticModeState内でm_staticEntriesが構築されるため、
+            // その場合はInitQueue（画面外まで含めた大量のランダムエントリ
+            // 生成＋アートワーク有無確認）を行うだけ無駄になる
+            UpdateStaticModeState();
+            if (!m_staticMode)
+                InitQueue();
             if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
         }
 
@@ -1671,6 +1687,9 @@ namespace {
                 ReleaseQueueEntryArt(e);
             m_queue.clear();
 
+            // v5.0.0：静的表示モード用エントリも同様に解放する
+            ReleaseStaticEntries();
+
             // 上記でほぼ全て解放されているはずだが、念のため残っている
             // ビットマップがあれば解放してからキャッシュ自体を破棄する
             for (auto& kv : m_art_cache)
@@ -1720,6 +1739,13 @@ namespace {
             for (auto& e : m_queue)
                 ReleaseQueueEntryArt(e);
             m_queue.clear();
+
+            // v5.0.0：m_lib_albumsを作り直すため、古い静的表示エントリが
+            // 参照しているインデックス対応が無効になる。ここで解放しておき、
+            // 静的モードであれば呼び出し元（UpdateStaticModeState経由）で
+            // 再構築させる
+            ReleaseStaticEntries();
+
             m_lib_albums.clear();
 
             static_api_ptr_t<library_manager> lm;
@@ -1786,6 +1812,10 @@ namespace {
                     ++it;
                 }
             }
+
+            // v5.0.0：この時点で（結果的にm_lib_albumsが空であっても）
+            // ライブラリの読み込みは1回完了している
+            m_libraryLoaded = true;
         }
 
         // =======================================================
@@ -1858,6 +1888,69 @@ namespace {
             int base_art_size = GetArtSize(rc);
             int max_art_size = (int)(base_art_size * max_scale);
             return max_art_size + 20;
+        }
+
+        // =======================================================
+        // v5.0.0：静的表示モード（全アルバムを固定位置で一覧表示する
+        // モード）へ切り替えるべきかどうかを判定し、m_staticModeを
+        // 更新する。「全アルバムを横に並べてもパネル幅に収まる」場合に
+        // 静的モードとする。境界付近でのリサイズ・ライブラリ変化のたびに
+        // モードがパタパタ切り替わってチラつくのを避けるため、
+        // アートワーク横幅の約1/3ぶんのヒステリシス（不感帯）を設ける：
+        //   - 流れる→固定：必要な横幅が「利用可能横幅－余裕」以下になった時
+        //   - 固定→流れる：必要な横幅が「利用可能横幅＋余裕」を超えた時
+        // GetSpacing/GetArtSizeは既存の描画設定（フォント・間隔等）を
+        // 都度反映する軽量なヘルパーのため、呼び出しごとに再計算して良い
+        // =======================================================
+        void UpdateStaticModeState()
+        {
+            if (m_lib_albums.empty())
+            {
+                m_staticMode = false;
+                ReleaseStaticEntries();
+                return;
+            }
+
+            RECT rc = GetClientRectHelper();
+            int availableWidth = rc.right - rc.left;
+            if (availableWidth <= 0) return;
+
+            int spacing = GetSpacing(rc);
+            int artSize = GetArtSize(rc);
+            int margin = artSize / 3;
+
+            long long requiredWidth = (long long)m_lib_albums.size() * (long long)spacing;
+
+            if (m_staticMode)
+            {
+                // 既に静的モード：余裕を超えて溢れたら流れるモードへ戻す
+                if (requiredWidth > (long long)availableWidth + margin)
+                    m_staticMode = false;
+            }
+            else
+            {
+                // 現在は流れるモード：余裕を持って収まる場合のみ切り替える
+                if (requiredWidth <= (long long)availableWidth - margin)
+                    m_staticMode = true;
+            }
+
+            // v5.0.0：判定結果に合わせてm_staticEntries/m_queueを同期させる。
+            // 静的モードなら最新のm_lib_albums内容でm_staticEntriesを
+            // 再構築し（呼び出しのたびに再構築するが、対象アルバム数は
+            // そもそも少ないため軽量）、非表示中の流れるキューは
+            // アートワーク参照を持ち続けないよう解放しておく。
+            // 流れるモードならその逆を行う
+            if (m_staticMode)
+            {
+                BuildStaticEntries();
+                for (auto& e : m_queue)
+                    ReleaseQueueEntryArt(e);
+                m_queue.clear();
+            }
+            else
+            {
+                ReleaseStaticEntries();
+            }
         }
 
         // =======================================================
@@ -1940,72 +2033,19 @@ namespace {
         }
 
         // =======================================================
-        // ランダムに1件のQueueEntryを作る
+        // v5.0.0：指定したアルバムインデックスから、指定x座標のQueueEntryを
+        // 作る。表示名の生成・アートワークキャッシュとの突き合わせロジックは
+        // MakeRandomEntry（流れる表示用）と静的表示モードのエントリ生成の
+        // 両方から共通して使うため、ここに切り出してある
         // =======================================================
-        QueueEntry MakeRandomEntry(float x)
+        QueueEntry MakeEntryForAlbumIndex(int idx, float x)
         {
             QueueEntry e;
             e.x = x;
             e.art_loaded = false;
             e.hBitmap = NULL;
 
-            if (m_lib_albums.empty()) return e;
-
-            // 「未登録曲を表示しない」設定の場合、キャッシュ済みで
-            // アートワークが無いと分かっているアルバムは選び直す
-            // （最大20回までリトライ、見つからなければそのまま諦める）
-            int idx = 0;
-            for (int attempt = 0; attempt < 20; attempt++)
-            {
-                std::uniform_int_distribution<int> dist(0, (int)m_lib_albums.size() - 1);
-                idx = dist(m_rng);
-                if (idx == m_last_album_index && (int)m_lib_albums.size() > 1)
-                    idx = dist(m_rng);
-
-                if (g_cfg_stability_mode.get() || g_cfg_show_no_artwork.get())
-                    break;  // 安定性重視モード、または表示する設定なら何でも良い
-
-                std::string checkKey(m_lib_albums[idx].album_name.c_str());
-                auto checkIt = m_art_cache.find(checkKey);
-
-                if (checkIt != m_art_cache.end() && checkIt->second.checked)
-                {
-                    // 有無確認済み：無いと分かっていれば選び直す、あれば採用
-                    if (!checkIt->second.hasArtwork) continue;
-                    break;
-                }
-
-                // 未確認の場合、ここで軽くアートワークの有無だけ確認する
-                // （実際のデコードはまだしない）
-                bool hasArtwork = false;
-                try {
-                    static_api_ptr_t<album_art_manager_v2> aam;
-                    pfc::list_single_ref_t<GUID> guids(album_art_ids::cover_front);
-                    abort_callback_dummy abort;
-                    auto extractor = aam->open(
-                        pfc::list_single_ref_t<metadb_handle_ptr>(
-                            m_lib_albums[idx].first_track),
-                        guids, abort);
-                    album_art_data_ptr data;
-                    hasArtwork = extractor->query(album_art_ids::cover_front, data, abort);
-                }
-                catch (const pfc::exception& ex) {
-                    pfc::string_formatter what_msg;
-                    what_msg << "有無確認パスで例外（pfc::exception）: " << ex.what();
-                    DiagLog(m_lib_albums[idx].album_name.c_str(), what_msg.c_str());
-                }
-                catch (...) {
-                    DiagLog(m_lib_albums[idx].album_name.c_str(), "有無確認パスで不明な例外");
-                }
-
-                // 有無確認済みの結果として記録しておく（次回以降は即座に判定できる）
-                ArtCacheEntry& checkEntry = m_art_cache[checkKey];
-                checkEntry.checked = true;
-                checkEntry.hasArtwork = hasArtwork;
-
-                if (hasArtwork) break;
-            }
-            m_last_album_index = idx;
+            if (idx < 0 || idx >= (int)m_lib_albums.size()) return e;
 
             e.album_name = m_lib_albums[idx].album_name;
             e.first_track = m_lib_albums[idx].first_track;
@@ -2060,6 +2100,141 @@ namespace {
             }
 
             return e;
+        }
+
+        // =======================================================
+        // v5.0.0：指定したアルバムにアートワークがあるかどうかを判定する。
+        // 既に有無確認済みならキャッシュの結果をそのまま返し、未確認なら
+        // ここで実際に確認して結果をキャッシュに記録する（実際のデコードは
+        // まだ行わない、存在確認のみ）。MakeRandomEntry（流れる表示）の
+        // 選び直しループと、静的表示モードのエントリ絞り込みの両方で使う
+        // =======================================================
+        bool CheckAlbumHasArtworkCached(int idx)
+        {
+            if (idx < 0 || idx >= (int)m_lib_albums.size()) return false;
+
+            std::string checkKey(m_lib_albums[idx].album_name.c_str());
+            auto checkIt = m_art_cache.find(checkKey);
+            if (checkIt != m_art_cache.end() && checkIt->second.checked)
+                return checkIt->second.hasArtwork;
+
+            bool hasArtwork = false;
+            try {
+                static_api_ptr_t<album_art_manager_v2> aam;
+                pfc::list_single_ref_t<GUID> guids(album_art_ids::cover_front);
+                abort_callback_dummy abort;
+                auto extractor = aam->open(
+                    pfc::list_single_ref_t<metadb_handle_ptr>(
+                        m_lib_albums[idx].first_track),
+                    guids, abort);
+                album_art_data_ptr data;
+                hasArtwork = extractor->query(album_art_ids::cover_front, data, abort);
+            }
+            catch (const pfc::exception& ex) {
+                pfc::string_formatter what_msg;
+                what_msg << "有無確認パスで例外（pfc::exception）: " << ex.what();
+                DiagLog(m_lib_albums[idx].album_name.c_str(), what_msg.c_str());
+            }
+            catch (...) {
+                DiagLog(m_lib_albums[idx].album_name.c_str(), "有無確認パスで不明な例外");
+            }
+
+            // 有無確認済みの結果として記録しておく（次回以降は即座に判定できる）
+            ArtCacheEntry& checkEntry = m_art_cache[checkKey];
+            checkEntry.checked = true;
+            checkEntry.hasArtwork = hasArtwork;
+            return hasArtwork;
+        }
+
+        // =======================================================
+        // v5.0.0：静的表示モード用エントリが保持しているアートワーク参照を
+        // 解放し、一覧を空にする。流れるモードへ戻る時・ライブラリ再読み込み
+        // 時・パネル破棄時に呼ぶ
+        // =======================================================
+        void ReleaseStaticEntries()
+        {
+            for (auto& e : m_staticEntries)
+                ReleaseQueueEntryArt(e);
+            m_staticEntries.clear();
+        }
+
+        // =======================================================
+        // v5.0.0：静的表示モード用に、ライブラリの全アルバムを1回だけ
+        // ランダムな順序に並べ替えた固定エントリ一覧を構築する。
+        // 「未登録曲を表示しない」設定がオンの場合、流れる表示
+        // （MakeRandomEntry）と同様にアートワークの無いアルバムは除外する。
+        // x座標はここでは仮に0とし、実際の配置（等間隔配置）はステップ3の
+        // 描画パスで確定する
+        // =======================================================
+        void BuildStaticEntries()
+        {
+            ReleaseStaticEntries();
+            if (m_lib_albums.empty()) return;
+
+            std::vector<int> order(m_lib_albums.size());
+            for (size_t i = 0; i < order.size(); i++) order[i] = (int)i;
+            std::shuffle(order.begin(), order.end(), m_rng);
+
+            bool filterNoArtwork =
+                !g_cfg_stability_mode.get() && !g_cfg_show_no_artwork.get();
+
+            // 1パス目：表示対象となるインデックスを確定する（フィルタ適用）
+            std::vector<int> filtered;
+            filtered.reserve(order.size());
+            for (int idx : order)
+            {
+                if (filterNoArtwork && !CheckAlbumHasArtworkCached(idx))
+                    continue;  // 有無確認済み・アートワーク無し → 除外
+
+                filtered.push_back(idx);
+            }
+            if (filtered.empty()) return;
+
+            // 2パス目：確定した件数をもとに、パネル中央に等間隔で並ぶよう
+            // x座標を決めながらエントリを構築する
+            RECT rc = GetClientRectHelper();
+            int spacing = GetSpacing(rc);
+            float totalWidth = (float)filtered.size() * (float)spacing;
+            float startX = ((float)(rc.right - rc.left) - totalWidth) / 2.0f;
+
+            m_staticEntries.reserve(filtered.size());
+            for (size_t i = 0; i < filtered.size(); i++)
+            {
+                float x = startX + (float)i * (float)spacing;
+                m_staticEntries.push_back(MakeEntryForAlbumIndex(filtered[i], x));
+            }
+        }
+
+
+        QueueEntry MakeRandomEntry(float x)
+        {
+            if (m_lib_albums.empty())
+            {
+                QueueEntry e;
+                e.x = x;
+                return e;
+            }
+
+            // 「未登録曲を表示しない」設定の場合、キャッシュ済みで
+            // アートワークが無いと分かっているアルバムは選び直す
+            // （最大20回までリトライ、見つからなければそのまま諦める）
+            int idx = 0;
+            for (int attempt = 0; attempt < 20; attempt++)
+            {
+                std::uniform_int_distribution<int> dist(0, (int)m_lib_albums.size() - 1);
+                idx = dist(m_rng);
+                if (idx == m_last_album_index && (int)m_lib_albums.size() > 1)
+                    idx = dist(m_rng);
+
+                if (g_cfg_stability_mode.get() || g_cfg_show_no_artwork.get())
+                    break;  // 安定性重視モード、または表示する設定なら何でも良い
+
+                if (CheckAlbumHasArtworkCached(idx)) break;
+                // 無いと分かっている場合はループを継続し、選び直す
+            }
+            m_last_album_index = idx;
+
+            return MakeEntryForAlbumIndex(idx, x);
         }
 
         // =======================================================
@@ -2128,80 +2303,97 @@ namespace {
         }
 
         // =======================================================
-        // アートワーク取得（1回に1件だけ）
+        // v5.0.0：1件分のQueueEntryに対してアートワークを取得する
+        // （有無確認＋デコード）。何らかの処理を行った場合はtrueを返す。
+        // FetchOneArtworkから、流れる表示（m_queue）・静的表示
+        // （m_staticEntries）の両方に対して共通で使う
         // =======================================================
-        void FetchOneArtwork()
+        bool FetchArtworkForEntry(QueueEntry& e)
         {
-            if (m_queue.empty()) return;
+            if (e.art_loaded) return false;
+            if (!e.first_track.is_valid()) { e.art_loaded = true; return false; }
 
-            for (auto& e : m_queue)
+            std::string key(e.album_name.c_str());
+            auto it = m_art_cache.find(key);
+
+            // 既に有無確認済みで、なおかつビットマップも残っている場合は共有する
+            if (it != m_art_cache.end() && it->second.checked)
             {
-                if (e.art_loaded) continue;
-                if (!e.first_track.is_valid()) { e.art_loaded = true; continue; }
-
-                std::string key(e.album_name.c_str());
-                auto it = m_art_cache.find(key);
-
-                // 既に有無確認済みで、なおかつビットマップも残っている場合は共有する
-                if (it != m_art_cache.end() && it->second.checked)
-                {
-                    if (!it->second.hasArtwork)
-                    {
-                        e.hBitmap = NULL;
-                        e.art_loaded = true;
-                        return;
-                    }
-                    if (it->second.bitmap)
-                    {
-                        it->second.refCount++;
-                        e.hBitmap = it->second.bitmap;
-                        e.art_loaded = true;
-                        return;
-                    }
-                    // ここに来るのは「存在は確認済みだが、参照が無くなり
-                    // 解放済み」のケース。この下のデコード処理へ進む。
-                }
-
-                HBITMAP hBitmap = NULL;
-                bool hasArtwork = false;
-                try {
-                    static_api_ptr_t<album_art_manager_v2> aam;
-                    pfc::list_single_ref_t<GUID> guids(album_art_ids::cover_front);
-                    abort_callback_dummy abort;
-                    auto extractor = aam->open(
-                        pfc::list_single_ref_t<metadb_handle_ptr>(e.first_track),
-                        guids, abort);
-                    album_art_data_ptr data;
-                    hasArtwork = extractor->query(album_art_ids::cover_front, data, abort);
-                    if (hasArtwork)
-                        hBitmap = DecodeArtToBitmap(data, e.album_name.c_str());
-                }
-                catch (const pfc::exception& ex) {
-                    pfc::string_formatter what_msg;
-                    what_msg << "デコードパスで例外（pfc::exception）: " << ex.what();
-                    DiagLog(e.album_name.c_str(), what_msg.c_str());
-                }
-                catch (...) {
-                    DiagLog(e.album_name.c_str(), "デコードパスで不明な例外");
-                }
-
-                ArtCacheEntry& entry = m_art_cache[key];
-                entry.checked = true;
-                entry.hasArtwork = hasArtwork;
-
-                if (hasArtwork && hBitmap)
-                {
-                    entry.bitmap = hBitmap;
-                    entry.refCount++;
-                    e.hBitmap = hBitmap;
-                }
-                else
+                if (!it->second.hasArtwork)
                 {
                     e.hBitmap = NULL;
+                    e.art_loaded = true;
+                    return true;
                 }
-                e.art_loaded = true;
-                return;
+                if (it->second.bitmap)
+                {
+                    it->second.refCount++;
+                    e.hBitmap = it->second.bitmap;
+                    e.art_loaded = true;
+                    return true;
+                }
+                // ここに来るのは「存在は確認済みだが、参照が無くなり
+                // 解放済み」のケース。この下のデコード処理へ進む。
             }
+
+            HBITMAP hBitmap = NULL;
+            bool hasArtwork = false;
+            try {
+                static_api_ptr_t<album_art_manager_v2> aam;
+                pfc::list_single_ref_t<GUID> guids(album_art_ids::cover_front);
+                abort_callback_dummy abort;
+                auto extractor = aam->open(
+                    pfc::list_single_ref_t<metadb_handle_ptr>(e.first_track),
+                    guids, abort);
+                album_art_data_ptr data;
+                hasArtwork = extractor->query(album_art_ids::cover_front, data, abort);
+                if (hasArtwork)
+                    hBitmap = DecodeArtToBitmap(data, e.album_name.c_str());
+            }
+            catch (const pfc::exception& ex) {
+                pfc::string_formatter what_msg;
+                what_msg << "デコードパスで例外（pfc::exception）: " << ex.what();
+                DiagLog(e.album_name.c_str(), what_msg.c_str());
+            }
+            catch (...) {
+                DiagLog(e.album_name.c_str(), "デコードパスで不明な例外");
+            }
+
+            ArtCacheEntry& entry = m_art_cache[key];
+            entry.checked = true;
+            entry.hasArtwork = hasArtwork;
+
+            if (hasArtwork && hBitmap)
+            {
+                entry.bitmap = hBitmap;
+                entry.refCount++;
+                e.hBitmap = hBitmap;
+            }
+            else
+            {
+                e.hBitmap = NULL;
+            }
+            e.art_loaded = true;
+            return true;
+        }
+
+        // =======================================================
+        // アートワーク取得（1回に1件だけ）。実際に何か処理を行った場合はtrueを返す
+        // （v5.0.0：静的表示モードではOnScrollTickによる周期的な再描画が
+        // 走らないため、呼び出し元でこの戻り値を見て再描画を行う）
+        // =======================================================
+        bool FetchOneArtwork()
+        {
+            if (m_staticMode)
+            {
+                for (auto& e : m_staticEntries)
+                    if (FetchArtworkForEntry(e)) return true;
+                return false;
+            }
+
+            for (auto& e : m_queue)
+                if (FetchArtworkForEntry(e)) return true;
+            return false;
         }
 
         // =======================================================
@@ -2213,6 +2405,10 @@ namespace {
 
             RECT rc = GetClientRectHelper();
             if ((rc.right - rc.left) <= 0) return;
+
+            // v5.0.0：パネルサイズが変わるたびに、静的表示モードへの
+            // 切り替え要否を再評価する
+            UpdateStaticModeState();
 
             if (m_queue.empty())
                 InitQueue();
@@ -2260,16 +2456,45 @@ namespace {
             }
             else if (id == TIMER_ARTWORK)
             {
-                FetchOneArtwork();
+                // v5.0.0：静的表示モードでは、通常モードのOnScrollTickが
+                // 行っている周期的な再描画が発生しないため、ここで明示的に
+                // 再描画する必要がある（通常モードでもTIMER_SCROLLの
+                // 再描画と多少重複するが、害はない）
+                if (FetchOneArtwork() && m_hwnd)
+                    InvalidateRect(m_hwnd, NULL, FALSE);
             }
             else if (id == TIMER_LIBRARY_RELOAD)
             {
                 // デバウンス用タイマーが（追加/削除の連続発生が落ち着いて）
-                // 満了した時点で、実際にライブラリを再読み込みする
+                // 満了した時点で呼ばれる。ここからさらに、v5.0.0で追加した
+                // スロットル判定：直近の実更新からLIBRARY_RELOAD_MIN_INTERVAL_MS
+                // 経っていなければ、まだイベントが続いている大規模スキャン中と
+                // みなし、今回は実行せず残り時間ぶん先送りする（タイマーは
+                // 一旦止めてから、残り時間で改めてセットし直す）
                 if (m_hwnd) KillTimer(m_hwnd, TIMER_LIBRARY_RELOAD);
-                BuildLibraryIndex();
-                InitQueue();
-                if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+
+                ULONGLONG now = GetTickCount64();
+                ULONGLONG elapsed = (m_lastLibraryReloadTick == 0)
+                    ? LIBRARY_RELOAD_MIN_INTERVAL_MS  // 初回は無条件で実行して良い
+                    : (now - m_lastLibraryReloadTick);
+
+                if (elapsed < LIBRARY_RELOAD_MIN_INTERVAL_MS)
+                {
+                    UINT remaining = (UINT)(LIBRARY_RELOAD_MIN_INTERVAL_MS - elapsed);
+                    if (m_hwnd) SetTimer(m_hwnd, TIMER_LIBRARY_RELOAD, remaining, NULL);
+                }
+                else
+                {
+                    BuildLibraryIndex();
+                    // v5.0.0：先に静的モードかどうかを確定させ、流れる
+                    // モードの場合のみInitQueueを呼ぶ（理由はon_library_
+                    // initializedのコメントを参照）
+                    UpdateStaticModeState();
+                    if (!m_staticMode)
+                        InitQueue();
+                    if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
+                    m_lastLibraryReloadTick = now;
+                }
             }
         }
 
@@ -2325,16 +2550,35 @@ namespace {
             if (currentFont)
                 hOldFont = (HFONT)SelectObject(bufDC, currentFont);
 
-            if (m_queue.empty() && !m_lib_albums.empty() && width > 0)
-                InitQueue();
+            // v5.0.0：静的表示モードではm_staticEntries、通常時はm_queueを
+            // 対象に遅延初期化する
+            if (m_staticMode)
+            {
+                if (m_staticEntries.empty() && !m_lib_albums.empty() && width > 0)
+                    BuildStaticEntries();
+            }
+            else
+            {
+                if (m_queue.empty() && !m_lib_albums.empty() && width > 0)
+                    InitQueue();
+            }
 
-            if (m_lib_albums.empty() || m_queue.empty())
+            bool contentEmpty = m_staticMode ? m_staticEntries.empty() : m_queue.empty();
+            if (m_lib_albums.empty() || contentEmpty)
             {
                 RECT textRc = fillRc;
                 textRc.top = height / 2 - 10;
                 SetTextColor(bufDC, GetTextColor());
                 SetBkMode(bufDC, TRANSPARENT);
-                DrawText(bufDC, _T("Now Loading..."), -1, &textRc, DT_CENTER);
+
+                // v5.0.0：BuildLibraryIndex()が一度も完了していない
+                // （起動直後）なら「Now Loading...」、完了済みで表示対象が
+                // 無い（ライブラリが実際に0件、または静的モードでフィルタ後
+                // 0件など、理由を問わず）なら「No Artwork...」を表示する
+                const TCHAR* message = m_libraryLoaded
+                    ? _T("No Artwork...")
+                    : _T("Now Loading...");
+                DrawText(bufDC, message, -1, &textRc, DT_CENTER);
 
                 if (hOldFont)
                     SelectObject(bufDC, hOldFont);
@@ -2410,13 +2654,29 @@ namespace {
             if (hwAccelOn && d2dReady)
                 dwriteFormat = CreateDWriteTextFormatFromLogFont(lf);
 
-            for (auto& entry : m_queue)
+            // v5.0.0：静的表示モードではm_staticEntries、通常時はm_queueを
+            // 描画対象とする。型が異なる（vector/deque）ため、ポインタの
+            // リストに統一してから、この先の描画ループ本体は1つのまま使う
+            std::vector<QueueEntry*> renderList;
+            if (m_staticMode)
             {
+                renderList.reserve(m_staticEntries.size());
+                for (auto& e : m_staticEntries) renderList.push_back(&e);
+            }
+            else
+            {
+                renderList.reserve(m_queue.size());
+                for (auto& e : m_queue) renderList.push_back(&e);
+            }
+
+            for (QueueEntry* entryPtr : renderList)
+            {
+                QueueEntry& entry = *entryPtr;
                 float base_draw_x = entry.x;
                 if (base_draw_x + base_art_size < 0 || base_draw_x > width) continue;
 
                 float scale = 1.0f;
-                if (g_cfg_use_perspective.get())
+                if (g_cfg_use_perspective.get() && !m_staticMode)
                 {
                     float entry_center = base_draw_x + base_art_size / 2.0f;
                     float dist = fabs(entry_center - center_x);
@@ -2848,7 +3108,21 @@ namespace {
         // =======================================================
         bool HitTestAlbum(int x, int y, pfc::string8& out_album_name, metadb_handle_ptr& out_track)
         {
-            if (m_queue.empty()) return false;
+            // v5.0.0：静的表示モードではm_staticEntries、通常時はm_queueを
+            // 検索対象とする（FindHoverEntryと同じ方式）
+            std::vector<QueueEntry*> searchList;
+            if (m_staticMode)
+            {
+                if (m_staticEntries.empty()) return false;
+                searchList.reserve(m_staticEntries.size());
+                for (auto& e : m_staticEntries) searchList.push_back(&e);
+            }
+            else
+            {
+                if (m_queue.empty()) return false;
+                searchList.reserve(m_queue.size());
+                for (auto& e : m_queue) searchList.push_back(&e);
+            }
 
             RECT rc = GetClientRectHelper();
             int width = rc.right - rc.left;
@@ -2870,14 +3144,14 @@ namespace {
             float center_x = (float)width / 2.0f;
             float max_dist = (float)width / 2.0f;
 
-            for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
+            for (auto it = searchList.rbegin(); it != searchList.rend(); ++it)
             {
-                auto& entry = *it;
+                QueueEntry& entry = **it;
                 float base_draw_x = entry.x;
                 if (base_draw_x + base_art_size < 0 || base_draw_x > width) continue;
 
                 float scale = 1.0f;
-                if (g_cfg_use_perspective.get())
+                if (g_cfg_use_perspective.get() && !m_staticMode)
                 {
                     float entry_center = base_draw_x + base_art_size / 2.0f;
                     float dist = fabs(entry_center - center_x);
@@ -3015,7 +3289,22 @@ namespace {
         // =======================================================
         QueueEntry* FindHoverEntry(int mouseX, int mouseY)
         {
-            if (m_queue.empty()) return nullptr;
+            // v5.0.0：静的表示モードではm_staticEntries、通常時はm_queueを
+            // 検索対象とする。型が異なる（vector/deque）ため、ポインタの
+            // リストに統一してから本体ロジックを1回だけ書く
+            std::vector<QueueEntry*> searchList;
+            if (m_staticMode)
+            {
+                if (m_staticEntries.empty()) return nullptr;
+                searchList.reserve(m_staticEntries.size());
+                for (auto& e : m_staticEntries) searchList.push_back(&e);
+            }
+            else
+            {
+                if (m_queue.empty()) return nullptr;
+                searchList.reserve(m_queue.size());
+                for (auto& e : m_queue) searchList.push_back(&e);
+            }
 
             RECT rc = GetClientRectHelper();
             int width = rc.right - rc.left;
@@ -3034,14 +3323,14 @@ namespace {
             float center_x = (float)width / 2.0f;
             float max_dist = (float)width / 2.0f;
 
-            for (auto it = m_queue.rbegin(); it != m_queue.rend(); ++it)
+            for (auto it = searchList.rbegin(); it != searchList.rend(); ++it)
             {
-                auto& e = *it;
+                QueueEntry& e = **it;
                 float base_draw_x = e.x;
                 if (base_draw_x + base_art_size < 0 || base_draw_x > width) continue;
 
                 float scale = 1.0f;
-                if (g_cfg_use_perspective.get())
+                if (g_cfg_use_perspective.get() && !m_staticMode)
                 {
                     float entry_center = base_draw_x + base_art_size / 2.0f;
                     float dist = fabs(entry_center - center_x);
@@ -3213,7 +3502,18 @@ namespace {
         // =======================================================
         void OnSettingsChanged()
         {
+            // v5.0.0：クリア前にアートワーク参照をきちんと解放する
+            // （従来はここで直接clear()していたため、m_art_cache側の
+            // refCountが減らされないまま残り、該当ビットマップがパネル
+            // 破棄まで解放されない軽微なリークになっていた）
+            for (auto& e : m_queue)
+                ReleaseQueueEntryArt(e);
             m_queue.clear();
+
+            // m_queueと対称に、静的表示エントリも解放しておく
+            // （直後に呼ばれるUpdateStaticModeStateで、静的モードなら
+            // 最新の設定を反映して作り直される）
+            ReleaseStaticEntries();
             if (m_hwnd) InvalidateRect(m_hwnd, NULL, FALSE);
         }
 
@@ -3357,6 +3657,11 @@ namespace {
                     ctx->panel->RefreshDisplayText();
                 else
                     ctx->panel->RequestRedrawOnly();
+
+                // v5.0.0：フォント・間隔・アルバム名表示の有無などは
+                // GetArtSize/GetSpacingに影響するため、上記のどの分岐で
+                // 反映された場合でも、静的表示モードの要否を再評価する
+                ctx->panel->UpdateStaticModeState();
             }
         }
 
@@ -4650,6 +4955,20 @@ namespace {
         std::map<std::string, ArtCacheEntry> m_art_cache;
         std::deque<QueueEntry>                m_queue;
         int                                   m_last_album_index = -1;
+        // v5.0.0：フォルダ監視の自動リロードに、実行頻度の下限（スロットル）を
+        // 設けるための直近実行時刻。0は「まだ一度も実行していない」を表す
+        ULONGLONG                             m_lastLibraryReloadTick = 0;
+        // v5.0.0：静的表示モード（アルバム数が少ない時、流れる表示ではなく
+        // 全アルバムを固定位置で一覧表示する）の現在の状態。
+        // UpdateStaticModeState()でのみ更新する
+        bool                                   m_staticMode = false;
+        // v5.0.0：BuildLibraryIndex()が1回でも完了したかどうか。
+        // 「起動直後でまだライブラリを読み込んでいない（Now Loading）」と
+        // 「読み込み済みだが表示対象が無い（No Artwork）」を区別するために使う
+        bool                                   m_libraryLoaded = false;
+        // v5.0.0：静的表示モードで使う、全アルバムを1回だけランダムな順序に
+        // 並べ替えた固定エントリ一覧。BuildStaticEntries()でのみ構築する
+        std::vector<QueueEntry>               m_staticEntries;
         std::mt19937                         m_rng;
         cui::colours::helper                 m_colours;
         titleformat_object::ptr               m_compiled_script1;

@@ -2,7 +2,7 @@
 
 DECLARE_COMPONENT_VERSION(
     "Album Train",
-    "4.2.1",
+    "5.0.0",
     "A Columns UI panel that scrolls through your library's album artwork in a "
     "horizontal row, with a subtle perspective effect as albums pass through "
     "the center.\n"

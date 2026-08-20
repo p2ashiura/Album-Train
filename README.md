@@ -1,14 +1,18 @@
 # Album Train
 
-A Columns UI panel component for foobar2000 (64-bit only). Inspired by the "Discovery Train" feature from Sony's "x-アプリ" ("x-appli"), it displays album artwork from your library scrolling across the panel in a horizontal row.
+A Columns UI panel component for foobar2000. Inspired by the "Discovery Train" feature from Sony's "x-アプリ" ("x-appli"), it displays album artwork from your library scrolling across the panel in a horizontal row.
 
-foobar2000（64bit版）向けの Columns UI パネルコンポーネントです。Sony「x-アプリ」の「ディスカバリートレイン」を参考に、ライブラリ内のアルバムアートワークを横一列に流れるように表示します。
+foobar2000 向けの Columns UI パネルコンポーネントです。Sony「x-アプリ」の「ディスカバリートレイン」を参考に、ライブラリ内のアルバムアートワークを横一列に流れるように表示します。
 
 ## Screenshot / スクリーンショット
 
 **Startup and scrolling / 起動〜スクロール動作**
 
 ![Album Train startup demo](screenshots/demo1.gif)
+
+**Startup and static display / 起動〜静的表示**
+
+![Album Train static display demo](screenshots/demo2.gif)
 
 **Single-click artwork to add the album to a playlist / アートワークをシングルクリックでプレイリストにアルバムを追加**
 
@@ -20,10 +24,10 @@ foobar2000（64bit版）向けの Columns UI パネルコンポーネントで�
 
 ## Requirements / 動作環境
 
-- foobar2000 v2.x (**64-bit only**. 32-bit is not supported)
+- foobar2000 v2.x (both 64-bit and 32-bit are supported as of v5.0.0)
 - Columns UI 3.5.0 or later
 
-- foobar2000 v2.x（**64bit版のみ**。32bit版には対応していません）
+- foobar2000 v2.x（v5.0.0以降、64bit版・32bit版どちらにも対応）
 - Columns UI 3.5.0以降
 
 ## Installation / インストール方法
@@ -87,6 +91,10 @@ On Intel and AMD GPUs, the button reads "Hardware Acceleration (Beta)" instead o
 
 Intel製・AMD製GPUの場合、ボタン表記は「Hardware Acceleration」ではなく「Hardware Acceleration (Beta)」になります。機能自体はNVIDIA製と同じもの（別実装ではありません）ですが、開発者の手元にはNVIDIA製GPUしか無く、Intel製・AMD製での動作検証ができていないため、未検証であることを明示する表記になっています。Intel製・AMD製GPUで試してみて何か気になる挙動があれば、ぜひバグ報告をお願いします。
 
+Since v5.0.0, if your monitored library is small enough that every album fits within the panel's width, Album Train automatically switches to a static display: all albums are shown at once, in a fixed, randomly-shuffled layout, instead of scrolling. The perspective effect doesn't apply here (every album is shown at the same size), and mouse wheel scrolling has no effect. Clicking, double-clicking, and right-clicking still work exactly as they do in the normal scrolling mode. As your library grows, or the panel is resized, Album Train automatically switches back to the scrolling display once it no longer fits (there's some margin built in around the switching point, so it doesn't flicker back and forth right at the boundary).
+
+v5.0.0以降、監視しているライブラリのアルバム数が少なく、パネルの横幅に全アルバムが収まる場合、アルバムトレインは自動的に静的表示に切り替わります。流れる表示の代わりに、全アルバムを固定位置・ランダムな順序で一覧表示します。この時、遠近感演出は適用されず（全アルバムが同じサイズで表示されます）、マウスホイールでのスクロールも効かなくなります。クリック・ダブルクリック・右クリックは通常の流れる表示時と全く同じように機能します。ライブラリが増えたりパネルサイズが変わったりして収まらなくなると、自動的に流れる表示へ戻ります（切り替わりの境界付近で表示がパタパタと行き来しないよう、多少の余裕を持たせています）。
+
 ---
 
 ## FAQ
@@ -97,7 +105,7 @@ A. Currently it's Columns UI only. Default UI support is on the roadmap.
 
 **Q. Does it work with the 32-bit version of foobar2000?**
 
-A. No. This component is 64-bit only.
+A. Yes, as of v5.0.0. Both the 64-bit and 32-bit versions are supported.
 
 **Q. How are albums without artwork displayed?**
 
@@ -127,13 +135,17 @@ A. It's only available on systems with an NVIDIA, Intel, or AMD GPU, detected au
 
 A. That means an Intel or AMD GPU was detected. The feature works the same way as on NVIDIA, but the developer has only been able to test it on an NVIDIA GPU, so it's unverified on Intel/AMD hardware — the "(Beta)" label is just a heads-up about that. Bug reports from Intel/AMD users are very welcome.
 
+**Q. My library is small and Album Train just shows everything at once instead of scrolling — is that a bug?**
+
+A. No, that's the static display mode added in v5.0.0. When your monitored library is small enough that every album fits within the panel's width, Album Train automatically shows them all at once in a fixed layout instead of scrolling. There's currently no setting to force it on or off — it switches automatically based on album count and panel width.
+
 **Q. Default UI（Columns UIを使わない標準UI）でも使えますか？**
 
 A. 現時点では Columns UI 専用です。Default UI には今後対応する予定です。
 
 **Q. 32bit版のfoobar2000でも使えますか？**
 
-A. 使えません。64bit版専用のコンポーネントです。
+A. v5.0.0以降、使えます。64bit版・32bit版のどちらにも対応しています。
 
 **Q. アートワークが無いアルバムはどう表示されますか？**
 
@@ -162,6 +174,10 @@ A. NVIDIA製・Intel製・AMD製いずれかのGPUを搭載した環境でのみ
 **Q. Hardware Accelerationが「(Beta)」と表記されているのはなぜですか？**
 
 A. Intel製・AMD製のGPUが検出された場合の表記です。機能自体はNVIDIA製の場合と同じものですが、開発者の手元にはNVIDIA製GPUしか無く、Intel製・AMD製での動作検証ができていないため、その旨を示すために「(Beta)」と表記しています。Intel製・AMD製をお使いの方からのバグ報告を歓迎します。
+
+**Q. ライブラリが少ないと、流れずに全部同時に表示されます。不具合ですか？**
+
+A. いいえ、v5.0.0で追加した静的表示モードです。監視しているライブラリのアルバム数が少なく、全アルバムがパネルの横幅に収まる場合、自動的に流れる表示の代わりに全アルバムを固定表示するようになります。現時点ではこれを手動でオン/オフする設定はなく、アルバム数とパネル幅に応じて自動的に切り替わります。
 
 ---
 
@@ -339,6 +355,8 @@ v4.2.0: Hardware Acceleration now works on Intel and AMD GPUs in addition to NVI
         Hardware AccelerationがNVIDIA製に加えIntel製・AMD製GPUでも使えるように。Intel製・AMD製ではボタン表記が「Hardware Acceleration (Beta)」となり、未検証であることを明示（開発者の手元にNVIDIA製GPUしか無く、Intel製・AMD製での動作検証はできていない。利用者からのバグ報告を歓迎）。あわせて、foobar2000のComponentsダイアログに表示される説明文を、紹介文・著作権表示・ライセンス・GitHubリンク入りに整備
 v4.2.1: Made the settings dialog's text noticeably more compact by properly using the actual system dialog font instead of the oversized Windows default that was being used by mistake. Also added dark mode support — the settings dialog now automatically follows foobar2000's own dark mode setting, using the official fb2k::coreDarkMode API (foobar2000 v2.0+; has no effect on older versions)
         設定ダイアログの文字を、誤って使われていた大きすぎるWindowsの既定フォントではなく、実際のシステムダイアログフォントを正しく使うことで大幅にコンパクトに。あわせて、foobar2000 SDKの公式API（fb2k::coreDarkMode、foobar2000 v2.0以降。それより前のバージョンでは影響なし）を使い、設定ダイアログがfoobar2000本体のダークモード設定に自動追従するように対応
+v5.0.0: Added 32-bit build support (Album Train was previously 64-bit only); confirmed working, including Hardware Acceleration. Reworked the automatic reload that follows changes in the monitored library folders: the debounce interval was extended (800ms → 5000ms), and a 30-second minimum interval between actual reloads was added, so scanning a large folder no longer triggers several disruptive reloads mid-scan. Added a static display mode: when the library is small enough that every album fits within the panel width (with some hysteresis near the boundary to avoid flip-flopping), Album Train now shows all albums at once in a fixed, randomly-shuffled layout instead of scrolling — no perspective effect, mouse wheel scrolling disabled, while click/double-click/right-click keep working as before. Also fixed a minor reference-count leak where the four settings that force a full reload (Mode, Show Albums Without Artwork, Artwork Quality, Hardware Acceleration) weren't releasing the outgoing queue's artwork references before discarding it
+        32bit版のビルドに対応（従来は64bit版専用）。Hardware Accelerationを含め動作確認済み。ライブラリ監視フォルダの変更に追従する自動リロードの仕組みを改良：デバウンス時間を延長（800ms→5000ms）し、実際のリロード自体にも30秒の最小間隔を追加。大量フォルダのスキャン中に表示が何度も途中経過で更新されてしまう現象を解消。あわせて静的表示モードを追加：ライブラリが少数で全アルバムがパネル幅に収まる場合（境界付近でのモード切り替わりのチラつきを防ぐヒステリシス付き）、流れる表示の代わりに全アルバムを固定位置・ランダム順で一覧表示するように（遠近感演出なし、マウスホイールスクロールは無効、クリック・ダブルクリック・右クリックは従来通り動作）。また、フル再読み込みを伴う4つの設定項目（Mode・Show Albums Without Artwork・Artwork Quality・Hardware Acceleration）の変更時、古いキューのアートワーク参照を解放せずに破棄していた軽微な参照カウントリークも修正
 ```
 
 </details>
