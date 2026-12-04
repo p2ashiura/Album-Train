@@ -357,6 +357,8 @@ v4.2.1: Made the settings dialog's text noticeably more compact by properly usin
         設定ダイアログの文字を、誤って使われていた大きすぎるWindowsの既定フォントではなく、実際のシステムダイアログフォントを正しく使うことで大幅にコンパクトに。あわせて、foobar2000 SDKの公式API（fb2k::coreDarkMode、foobar2000 v2.0以降。それより前のバージョンでは影響なし）を使い、設定ダイアログがfoobar2000本体のダークモード設定に自動追従するように対応
 v5.0.0: Added 32-bit build support (Album Train was previously 64-bit only); confirmed working, including Hardware Acceleration. Reworked the automatic reload that follows changes in the monitored library folders: the debounce interval was extended (800ms → 5000ms), and a 30-second minimum interval between actual reloads was added, so scanning a large folder no longer triggers several disruptive reloads mid-scan. Added a static display mode: when the library is small enough that every album fits within the panel width (with some hysteresis near the boundary to avoid flip-flopping), Album Train now shows all albums at once in a fixed, randomly-shuffled layout instead of scrolling — no perspective effect, mouse wheel scrolling disabled, while click/double-click/right-click keep working as before. Also fixed a minor reference-count leak where the four settings that force a full reload (Mode, Show Albums Without Artwork, Artwork Quality, Hardware Acceleration) weren't releasing the outgoing queue's artwork references before discarding it
         32bit版のビルドに対応（従来は64bit版専用）。Hardware Accelerationを含め動作確認済み。ライブラリ監視フォルダの変更に追従する自動リロードの仕組みを改良：デバウンス時間を延長（800ms→5000ms）し、実際のリロード自体にも30秒の最小間隔を追加。大量フォルダのスキャン中に表示が何度も途中経過で更新されてしまう現象を解消。あわせて静的表示モードを追加：ライブラリが少数で全アルバムがパネル幅に収まる場合（境界付近でのモード切り替わりのチラつきを防ぐヒステリシス付き）、流れる表示の代わりに全アルバムを固定位置・ランダム順で一覧表示するように（遠近感演出なし、マウスホイールスクロールは無効、クリック・ダブルクリック・右クリックは従来通り動作）。また、フル再読み込みを伴う4つの設定項目（Mode・Show Albums Without Artwork・Artwork Quality・Hardware Acceleration）の変更時、古いキューのアートワーク参照を解放せずに破棄していた軽微な参照カウントリークも修正
+v5.1.0: Updated the build to foobar2000 SDK 2026-10-01 (toolset v145). No change to how the panel looks or behaves; this release only moves the codebase onto the latest SDK, and also tightens how the background / no-artwork image paths are read from settings
+        ビルドをfoobar2000 SDK 2026-10-01（ツールセットv145）へ更新。パネルの見た目・動作に変更はなく、コードベースを最新SDKへ移行するためのリリース。あわせて、背景画像・No-Artwork画像のパスを設定から読み出す処理を、新SDKの仕様に合わせて堅牢化
 ```
 
 </details>
@@ -423,20 +425,20 @@ This project is released under the [MIT License](LICENSE).
 
 ## Development / 開発について
 
-This component is developed using foobar2000 SDK 2025-03-07, Columns UI SDK 3.5.0, and WTL (Windows Template Library). None of these are included in this repository, as they are third-party works; you'll need to download them separately to build the project.
+This component is developed using foobar2000 SDK 2026-10-01, Columns UI SDK 3.5.0, and WTL (Windows Template Library), built with Visual Studio 2026 (toolset v145). None of these are included in this repository, as they are third-party works; you'll need to download them separately to build the project.
 
 To build:
 
 1. Clone this repository
-2. Download the foobar2000 SDK and Columns UI SDK, and place them in an `SDK-2025-03-07` folder at the repository root (sibling to the `Album Train` folder)
-3. Download WTL, and place it in a `WTL10_01_Release` folder at the repository root (sibling to the `Album Train` folder), so that its headers end up at `WTL10_01_Release/Include`
+2. Download the foobar2000 SDK and Columns UI SDK, and place them in an `SDK-2026-10-01` folder inside the `Album Train` folder (next to `main.cpp`). The SDK's own projects (`foobar2000_SDK`, `pfc`, `shared`, `foobar2000_component_client`, `columns_ui-sdk-public`) need their Platform Toolset set to v145
+3. Download WTL, and place it in a `WTL10_01_Release` folder inside the `Album Train` folder (next to `main.cpp`), so that its headers end up at `Album Train/WTL10_01_Release/Include`
 4. Open `Album Train.slnx` and build
 
-本コンポーネントは foobar2000 SDK 2025-03-07、Columns UI SDK 3.5.0、および WTL（Windows Template Library）を用いて開発されています。いずれも第三者の著作物であるため本リポジトリには含まれておらず、ビルドには別途ダウンロードする必要があります。
+本コンポーネントは foobar2000 SDK 2026-10-01、Columns UI SDK 3.5.0、および WTL（Windows Template Library）を用い、Visual Studio 2026（ツールセット v145）でビルドして開発されています。いずれも第三者の著作物であるため本リポジトリには含まれておらず、ビルドには別途ダウンロードする必要があります。
 
 ビルド手順：
 
 1. このリポジトリをクローンする
-2. foobar2000 SDKとColumns UI SDKをダウンロードし、リポジトリ直下（`Album Train`フォルダと同じ階層）に`SDK-2025-03-07`フォルダとして配置する
-3. WTLをダウンロードし、リポジトリ直下（`Album Train`フォルダと同じ階層）に`WTL10_01_Release`フォルダとして配置する（ヘッダーが`WTL10_01_Release/Include`に来る形にする）
+2. foobar2000 SDKとColumns UI SDKをダウンロードし、`Album Train`フォルダ内（`main.cpp`と同じ階層）に`SDK-2026-10-01`フォルダとして配置する。SDK側の各プロジェクト（`foobar2000_SDK`・`pfc`・`shared`・`foobar2000_component_client`・`columns_ui-sdk-public`）は、プラットフォームツールセットをv145にしておく必要がある
+3. WTLをダウンロードし、`Album Train`フォルダ内（`main.cpp`と同じ階層）に`WTL10_01_Release`フォルダとして配置する（ヘッダーが`Album Train/WTL10_01_Release/Include`に来る形にする）
 4. `Album Train.slnx`を開いてビルドする

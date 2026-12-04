@@ -1,5 +1,5 @@
 ﻿// albumtrain.cpp
-// foobar2000 SDK 2025-03-07 / Columns UI 3.5.0 対応
+// foobar2000 SDK 2026-10-01 / Columns UI 3.5.0 対応
 // アートワークを取得・表示するUIパネル（container_uie_window_v3 版）
 
 #include "stdafx.h"
@@ -2536,7 +2536,7 @@ namespace {
                 FillRect(bufDC, &fillRc, bgBrush);
                 DeleteObject(bgBrush);
 
-                if (g_cfg_use_bg_image.get() && g_cfg_bg_image_path.get_length() > 0)
+                if (g_cfg_use_bg_image.get() && !g_cfg_bg_image_path.get().is_empty())
                 {
                     HBITMAP bgImg = GetOrLoadBgImage();
                     DrawImageContain(bufDC, fillRc, bgImg, bgImageStretchMode);
@@ -2814,7 +2814,7 @@ namespace {
                         (int)(draw_x + art_size + 0.5f), (int)(draw_y_adj + art_size + 0.5f)
                     };
 
-                    HBITMAP noArtImg = (g_cfg_use_noart_image.get() && g_cfg_noart_image_path.get_length() > 0)
+                    HBITMAP noArtImg = (g_cfg_use_noart_image.get() && !g_cfg_noart_image_path.get().is_empty())
                         ? GetOrLoadNoArtImage() : NULL;
 
                     if (noArtImg)
@@ -3260,7 +3260,9 @@ namespace {
 
         HBITMAP GetOrLoadBgImage()
         {
-            const char* path = g_cfg_bg_image_path.get();
+            // 新SDKのcfg_string::get()は一時のpfc::string8を返すため、変数に保持する
+            const pfc::string8 pathStr = g_cfg_bg_image_path.get();
+            const char* path = pathStr.c_str();
             if (m_bgImageBitmap && m_bgImagePathLoaded == path)
                 return m_bgImageBitmap;
 
@@ -3272,7 +3274,8 @@ namespace {
 
         HBITMAP GetOrLoadNoArtImage()
         {
-            const char* path = g_cfg_noart_image_path.get();
+            const pfc::string8 pathStr = g_cfg_noart_image_path.get();
+            const char* path = pathStr.c_str();
             if (m_noArtImageBitmap && m_noArtImagePathLoaded == path)
                 return m_noArtImageBitmap;
 
